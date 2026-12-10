@@ -1,7 +1,7 @@
 # Installers
 
 Ready-to-use downloads of **Claude Usage Gadget**, one folder per operating system.
-They are rebuilt automatically for every release, so this folder always holds the latest version.
+They are rebuilt automatically whenever the app code changes on `main` (and for every release), so this folder always holds the latest build.
 
 | Folder | Operating system | Files |
 |---|---|---|

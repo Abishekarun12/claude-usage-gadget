@@ -36,6 +36,9 @@ itself (downloaded, checked against its SHA-256 checksum, then `install.sh --upd
    `installers/linux/` and `installers/windows/` (with a `SHA256SUMS` in each), and pushes that to
    `main`. It takes about 10 minutes.
 
+   Every push of app code to `main` also rebuilds the installers in `installers/linux` and
+   `installers/windows` (no release is made then; the in-app updater only follows releases).
+
    To try a Windows build without releasing: GitHub → Actions → Release → **Run workflow**. The
    exes are attached to that run as a downloadable artifact.
 6. Within a day, every user's gadget offers the update. Anyone can update immediately with

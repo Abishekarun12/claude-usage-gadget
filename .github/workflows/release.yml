@@ -7,12 +7,26 @@
 # and the matching section of CHANGELOG.md as its notes.
 # The same files are then copied into the repo, one folder per operating system:
 #   installers/linux/    installers/windows/
-name: Release
+# Also runs on every push of app code to main (or "Run workflow" in Actions): then it rebuilds the
+# installers in installers/linux and installers/windows without making a release.
+name: Build & release
 
 on:
   push:
     tags: ["v*.*.*"]
-  workflow_dispatch:        # "Run workflow" builds the files without publishing (download them from the run)
+    branches: [main]
+    paths:
+      - "*.py"
+      - "*.sh"
+      - "gnome-extension/**"
+      - "packaging/**"
+      - "CHANGELOG.md"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -105,7 +119,6 @@ jobs:
           printf 'Developed by [Abishek Arunachalam](https://abishek-portfolio.vercel.app).\n' >> notes.md
           cat notes.md
       - uses: actions/upload-artifact@v4
-        if: "!startsWith(github.ref, 'refs/tags/')"
         with:
           name: all-files
           path: dist/*
@@ -122,15 +135,15 @@ jobs:
             dist/SHA256SUMS
 
       - name: Put the installers in the repo (installers/linux, installers/windows)
-        if: startsWith(github.ref, 'refs/tags/')
         run: |
+          git pull -q --rebase origin main
           cp dist/claude-usage-gadget.zip installers/linux/
           cp dist/ClaudeUsageGadget-Setup.exe dist/ClaudeUsageGadget-Portable.exe installers/windows/
           (cd installers/linux && sha256sum claude-usage-gadget.zip > SHA256SUMS)
           (cd installers/windows && sha256sum ClaudeUsageGadget-Setup.exe ClaudeUsageGadget-Portable.exe > SHA256SUMS)
-          echo "${GITHUB_REF_NAME#v}" > installers/VERSION
+          sed -n 's/^VERSION = "\(.*\)"/\1/p' claude_usage_gadget.py | head -1 > installers/VERSION
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
           git add installers
-          git commit -m "Installers for ${GITHUB_REF_NAME} [skip ci]" || echo "nothing to commit"
+          git commit -m "Update installers to v$(cat installers/VERSION) (${GITHUB_SHA::7}) [skip ci]" || echo "nothing to commit"
           git push origin HEAD:main
