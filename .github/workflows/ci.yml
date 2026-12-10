@@ -1,0 +1,18 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax checks
+        run: |
+          python3 -m py_compile *.py
+          bash -n install.sh uninstall.sh get.sh
+          node --check gnome-extension/*/extension.js 2>/dev/null || (cp gnome-extension/*/extension.js /tmp/e.mjs && node --check /tmp/e.mjs)
+          python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('gnome-extension/*/metadata.json')]"

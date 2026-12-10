@@ -1,0 +1,15 @@
+{
+  "uuid": "claude-usage@claude-usage-gadget",
+  "name": "Claude Usage",
+  "description": "Top-bar button for Claude Usage Gadget: left-click shows or hides the usage meter, right-click opens the actions bar. Developed by Abishek Arunachalam.",
+  "shell-version": [
+    "45",
+    "46",
+    "47",
+    "48",
+    "49"
+  ],
+  "version": 4,
+  "url": "https://claude.ai/settings/usage",
+  "version-name": "2.0.0"
+}

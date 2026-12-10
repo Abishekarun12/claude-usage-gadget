@@ -1,0 +1,64 @@
+# Publishes a GitHub release when you push a version tag, e.g.:  git tag v2.1.0 && git push origin v2.1.0
+# The release gets claude-usage-gadget.zip + SHA256SUMS (what the in-app updater downloads)
+# and the matching section of CHANGELOG.md as its notes.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag matches VERSION in the code
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          CODE="$(sed -n 's/^VERSION = "\(.*\)"/\1/p' claude_usage_gadget.py | head -1)"
+          echo "tag=$TAG code=$CODE"
+          if [ "$TAG" != "$CODE" ]; then
+            echo "::error::Tag v$TAG doesn't match VERSION = \"$CODE\" in claude_usage_gadget.py"
+            exit 1
+          fi
+
+      - name: Basic checks
+        run: |
+          python3 -m py_compile *.py
+          bash -n install.sh uninstall.sh get.sh
+
+      - name: Build the release zip and checksum
+        run: |
+          mkdir -p dist/claude-usage-gadget
+          cp -r claude_usage_gadget.py desktop_gadget.py accounts.py look.py sessions.py updater.py \
+                install.sh uninstall.sh README.md LICENSE CHANGELOG.md gnome-extension \
+                dist/claude-usage-gadget/
+          chmod +x dist/claude-usage-gadget/*.sh dist/claude-usage-gadget/claude_usage_gadget.py
+          cd dist
+          zip -qr claude-usage-gadget.zip claude-usage-gadget
+          sha256sum claude-usage-gadget.zip > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Release notes from CHANGELOG.md
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          awk -v v="$V" '
+            $0 ~ "^## \\[" v "\\]" {on=1; next}
+            on && /^## \[/ {exit}
+            on {print}
+          ' CHANGELOG.md > notes.md
+          printf '\n---\nInstall or update: see the [README](https://github.com/%s#install). Developed by [Abishek Arunachalam](https://abishek-portfolio.vercel.app).\n' "$GITHUB_REPOSITORY" >> notes.md
+          cat notes.md
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Claude Usage Gadget ${{ github.ref_name }}"
+          body_path: notes.md
+          files: |
+            dist/claude-usage-gadget.zip
+            dist/SHA256SUMS
