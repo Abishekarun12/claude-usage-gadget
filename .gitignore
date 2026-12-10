@@ -5,3 +5,6 @@ dist/
 .venv/
 .idea/
 .vscode/
+
+# ready-made installers are kept in the repo
+!installers/**

@@ -5,6 +5,8 @@
 #   ClaudeUsageGadget-Portable.exe   Windows single exe
 #   SHA256SUMS                       checksums of all of the above
 # and the matching section of CHANGELOG.md as its notes.
+# The same files are then copied into the repo, one folder per operating system:
+#   installers/linux/    installers/windows/
 name: Release
 
 on:
@@ -65,7 +67,7 @@ jobs:
         run: choco install innosetup --no-progress -y
       - name: Build the exes
         shell: pwsh
-        run: powershell -ExecutionPolicy Bypass -File windows\build.ps1
+        run: powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -79,6 +81,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main            # the installers/ folders are updated on main
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -116,3 +120,17 @@ jobs:
             dist/ClaudeUsageGadget-Setup.exe
             dist/ClaudeUsageGadget-Portable.exe
             dist/SHA256SUMS
+
+      - name: Put the installers in the repo (installers/linux, installers/windows)
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          cp dist/claude-usage-gadget.zip installers/linux/
+          cp dist/ClaudeUsageGadget-Setup.exe dist/ClaudeUsageGadget-Portable.exe installers/windows/
+          (cd installers/linux && sha256sum claude-usage-gadget.zip > SHA256SUMS)
+          (cd installers/windows && sha256sum ClaudeUsageGadget-Setup.exe ClaudeUsageGadget-Portable.exe > SHA256SUMS)
+          echo "${GITHUB_REF_NAME#v}" > installers/VERSION
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add installers
+          git commit -m "Installers for ${GITHUB_REF_NAME} [skip ci]" || echo "nothing to commit"
+          git push origin HEAD:main

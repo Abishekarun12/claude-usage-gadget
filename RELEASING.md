@@ -32,7 +32,9 @@ itself (downloaded, checked against its SHA-256 checksum, then `install.sh --upd
 5. The **Release** workflow (GitHub → Actions) checks that the tag matches `VERSION`, builds
    `claude-usage-gadget.zip` (Linux) and, on a Windows runner, `ClaudeUsageGadget-Setup.exe` and
    `ClaudeUsageGadget-Portable.exe`, writes `SHA256SUMS` for all three and publishes the release
-   with your changelog notes. It takes about 10 minutes.
+   with your changelog notes. It then copies the same files into the repo, in
+   `installers/linux/` and `installers/windows/` (with a `SHA256SUMS` in each), and pushes that to
+   `main`. It takes about 10 minutes.
 
    To try a Windows build without releasing: GitHub → Actions → Release → **Run workflow**. The
    exes are attached to that run as a downloadable artifact.

@@ -1,5 +1,5 @@
 ; Inno Setup script for Claude Usage Gadget (Windows).
-; Built by windows/build.ps1:  iscc /DAppVersion=2.0.0 windows\installer.iss
+; Built by windows/build.ps1:  iscc /DAppVersion=2.0.0 packaging\windows\installer.iss
 ; Per-user install: no administrator rights needed.
 
 #ifndef AppVersion
@@ -27,12 +27,12 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputDir=..\dist
+OutputDir=..\..\dist
 OutputBaseFilename=ClaudeUsageGadget-Setup
 SetupIconFile=app.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
-LicenseFile=..\LICENSE
+LicenseFile=..\..\LICENSE
 WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
@@ -44,7 +44,7 @@ Name: "startup"; Description: "Start {#AppName} when I sign in to Windows"; Grou
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
 
 [Files]
-Source: "..\dist\ClaudeUsageGadget\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\dist\ClaudeUsageGadget\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
 ; drop files of the previous version before copying the new ones

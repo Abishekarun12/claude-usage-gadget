@@ -2,17 +2,17 @@
 #   dist\ClaudeUsageGadget-Portable.exe   single exe, runs from anywhere
 #   dist\ClaudeUsageGadget-Setup.exe      installer (needs Inno Setup 6: winget install JRSoftware.InnoSetup)
 #
-# Run from the repo root in PowerShell:   powershell -ExecutionPolicy Bypass -File windows\build.ps1
+# Run from the repo root in PowerShell:   powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
 # Needs Python 3.12 (python.org or winget install Python.Python.3.12).
 
 $ErrorActionPreference = "Stop"
-Set-Location (Split-Path $PSScriptRoot -Parent)
+Set-Location (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent)
 
 $Version = (Select-String -Path claude_usage_gadget.py -Pattern '^VERSION = "(.+)"').Matches[0].Groups[1].Value
 Write-Host "Building Claude Usage Gadget $Version"
 
 python -m pip install --upgrade pip
-python -m pip install -r windows\requirements.txt
+python -m pip install -r packaging\windows\requirements.txt
 
 New-Item -ItemType Directory -Force build, dist | Out-Null
 
@@ -37,7 +37,7 @@ VSVersionInfo(
 
 $common = @(
   "--noconfirm", "--clean", "--windowed",
-  "--icon", "windows\app.ico",
+  "--icon", "packaging\windows\app.ico",
   "--version-file", "build\version_info.txt",
   "--hidden-import", "look_win", "--hidden-import", "paths",
   "--exclude-module", "gi", "--exclude-module", "look",
@@ -63,7 +63,7 @@ foreach ($exe in "dist\ClaudeUsageGadget\ClaudeUsageGadget.exe", "dist\ClaudeUsa
 $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
 if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
 if (Test-Path $iscc) {
-  & $iscc "/DAppVersion=$Version" windows\installer.iss
+  & $iscc "/DAppVersion=$Version" packaging\windows\installer.iss
   if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
 } else {
   Write-Warning "Inno Setup not found - skipped ClaudeUsageGadget-Setup.exe"

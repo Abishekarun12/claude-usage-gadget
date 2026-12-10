@@ -24,6 +24,8 @@ Developed by **[Abishek Arunachalam](https://abishek-portfolio.vercel.app)** · 
 - **Light and dark mode**, following Ubuntu's style.
 - **Updates itself** from GitHub Releases.
 
+⬇️ **Downloads, one folder per OS:** [`installers/linux`](installers/linux) · [`installers/windows`](installers/windows)
+
 📘 **Full illustrated guide (PDF):** [docs/Claude-Usage-Gadget-Guide.pdf](docs/Claude-Usage-Gadget-Guide.pdf)
 
 ## Install on Linux
@@ -39,7 +41,7 @@ It downloads the latest release, checks its SHA-256 checksum and runs the instal
 <details>
 <summary>Or install manually from a release zip</summary>
 
-1. Download `claude-usage-gadget.zip` from the [latest release](https://github.com/Abishekarun12/claude-usage-gadget/releases/latest).
+1. Download `claude-usage-gadget.zip` from [`installers/linux`](installers/linux) or the [latest release](https://github.com/Abishekarun12/claude-usage-gadget/releases/latest).
 2. Run:
    ```bash
    cd ~/Downloads && unzip -o claude-usage-gadget.zip && cd claude-usage-gadget && ./install.sh
@@ -49,7 +51,7 @@ It downloads the latest release, checks its SHA-256 checksum and runs the instal
 
 ## Install on Windows
 
-Windows 10 or 11 (64-bit). From the [latest release](https://github.com/Abishekarun12/claude-usage-gadget/releases/latest) download one of:
+Windows 10 or 11 (64-bit). From [`installers/windows`](installers/windows) (or the [latest release](https://github.com/Abishekarun12/claude-usage-gadget/releases/latest)) download one of:
 
 | File | What it is |
 |---|---|
@@ -70,7 +72,7 @@ The app isn't code-signed yet, so Windows SmartScreen may say *"Windows protecte
 - Settings live in `%APPDATA%\ClaudeUsageGadget\config.json`; saved logins and state in `%LOCALAPPDATA%\ClaudeUsageGadget`. The same command-line options work, e.g. `ClaudeUsageGadget.exe --mode office`.
 - Uninstall from **Settings → Apps → Claude Usage Gadget**. It asks whether to remove your settings and saved logins too.
 
-Build it yourself: `powershell -ExecutionPolicy Bypass -File windows\build.ps1` (needs Python 3.12 and, for the installer, Inno Setup 6).
+Build it yourself (scripts in [`packaging/windows`](packaging/windows)): `powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1` (needs Python 3.12 and, for the installer, Inno Setup 6).
 
 ## Updates
 
