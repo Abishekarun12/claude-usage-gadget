@@ -30,8 +30,11 @@ RELEASES_PAGE = f"https://github.com/{REPO}/releases"
 ZIP_NAME = "claude-usage-gadget.zip"                 # Linux
 WIN_SETUP = "ClaudeUsageGadget-Setup.exe"             # Windows, installed
 WIN_PORTABLE = "ClaudeUsageGadget-Portable.exe"       # Windows, portable
+MAC_DMG = "ClaudeUsageGadget-mac.dmg"                # macOS (Apple Silicon)
+MAC_APP = "Claude Usage Gadget.app"
 SUMS_NAME = "SHA256SUMS"
 IS_WIN = os.name == "nt"
+IS_MAC = sys.platform == "darwin"
 
 
 def is_portable() -> bool:
@@ -45,6 +48,8 @@ def is_portable() -> bool:
 def wanted_asset() -> str:
     if IS_WIN:
         return WIN_PORTABLE if is_portable() else WIN_SETUP
+    if IS_MAC:
+        return MAC_DMG
     return ZIP_NAME
 CHECK_EVERY = 24 * 3600
 
@@ -163,7 +168,7 @@ def download(rel: dict) -> Path:
     actual = hashlib.sha256(zip_bytes).hexdigest()
     if actual != expected:
         raise UpdateError("Downloaded file failed its checksum — update cancelled.")
-    if name.endswith(".exe"):
+    if name.endswith((".exe", ".dmg")):
         exe = work / name
         exe.write_bytes(zip_bytes)
         return exe
@@ -205,6 +210,55 @@ def apply_windows(exe: Path, from_version: str, to_version: str) -> None:
             old.rename(me)
         raise UpdateError(f"Couldn't replace the app file: {e}") from e
     subprocess.Popen([str(me), "--cmd", "after-update"], creationflags=flags, close_fds=True)
+
+
+def mac_app_bundle() -> Path | None:
+    """…/Claude Usage Gadget.app when running as the built Mac app."""
+    if not (IS_MAC and getattr(sys, "frozen", False)):
+        return None
+    p = Path(sys.executable).resolve()
+    for parent in p.parents:
+        if parent.suffix == ".app":
+            return parent
+    return None
+
+
+def apply_mac(dmg: Path, from_version: str, to_version: str) -> None:
+    """Swap the .app for the one in the new DMG once this copy has quit, then start it.
+    The caller quits the app right after this returns."""
+    app = mac_app_bundle()
+    if not app:
+        raise UpdateError("Updates work only for the app in your Applications folder.")
+    if str(app).startswith("/Volumes/") or not os.access(app.parent, os.W_OK):
+        raise UpdateError(f"Drag {MAC_APP} into Applications first, then update.")
+    rf = _result_file()
+    rf.parent.mkdir(parents=True, exist_ok=True)
+    rf.write_text(json.dumps({"from": from_version, "to": to_version, "relogin": False}))
+    import shlex
+    work = dmg.parent
+    mnt = work / "mnt"
+    script = work / "swap.sh"
+    q = shlex.quote
+    script.write_text(f"""#!/bin/bash
+# waits for the old app to quit, then replaces it with the new version
+for i in $(seq 1 120); do kill -0 {os.getpid()} 2>/dev/null || break; sleep 0.5; done
+set -e
+mkdir -p {q(str(mnt))}
+hdiutil attach -nobrowse -readonly -noautoopen -mountpoint {q(str(mnt))} {q(str(dmg))}
+rm -rf {q(str(app) + ".new")}
+ditto {q(str(mnt / MAC_APP))} {q(str(app) + ".new")}
+hdiutil detach {q(str(mnt))} -quiet || true
+rm -rf {q(str(app))}
+mv {q(str(app) + ".new")} {q(str(app))}
+xattr -dr com.apple.quarantine {q(str(app))} 2>/dev/null || true
+open {q(str(app))}
+""")
+    script.chmod(0o755)
+    import paths
+    log = paths.cache_home() / "claude-usage-gadget" / "update.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.Popen(["/bin/bash", str(script)], stdout=open(log, "a"), stderr=subprocess.STDOUT,
+                     stdin=subprocess.DEVNULL, start_new_session=True, close_fds=True)
 
 
 def cleanup_portable_leftover() -> None:

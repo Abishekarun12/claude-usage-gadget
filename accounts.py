@@ -21,6 +21,7 @@ import datetime as dt
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 
 MODES = ("personal", "office")
@@ -92,11 +93,84 @@ def _secure_dir(p: Path) -> None:
             pass
 
 
+
+# ----------------------------------------------------------------------------- live tokens
+# Linux / Windows: ~/.claude/.credentials.json.  macOS: the login Keychain, item
+# "Claude Code-credentials" (same JSON), with the file as Claude Code's own fallback.
+
+IS_MAC = sys.platform == "darwin"
+KEYCHAIN_SERVICE = "Claude Code-credentials"
+
+
+def _keychain_account() -> str:
+    return os.environ.get("USER") or os.environ.get("LOGNAME") or "claude"
+
+
+def _security(*args: str, stdin: str | None = None):
+    import subprocess
+    return subprocess.run(["/usr/bin/security", *args], input=stdin, capture_output=True,
+                          text=True, timeout=20)
+
+
+def _keychain_read() -> dict | None:
+    """The Claude Code login from the Keychain, {} if the item holds nothing usable,
+    None if there is no item."""
+    try:
+        r = _security("find-generic-password", "-s", KEYCHAIN_SERVICE, "-w")
+    except (OSError, ValueError) as e:
+        raise AccountError(f"Couldn't read the Keychain: {e}") from e
+    if r.returncode != 0:
+        return None
+    try:
+        d = json.loads(r.stdout.strip() or "{}")
+        return d if isinstance(d, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def _keychain_write(data: dict) -> None:
+    # sent through `security -i` on stdin, hex-encoded, so the token never shows up in
+    # the process list and needs no quoting
+    hexed = json.dumps(data, separators=(",", ":")).encode().hex()
+    acct = _keychain_account().replace('"', "")
+    r = _security("-i", stdin=f'add-generic-password -U -a "{acct}" -s "{KEYCHAIN_SERVICE}" -X {hexed}\n')
+    if r.returncode != 0 or "error" in (r.stderr or "").lower():
+        raise AccountError(f"Couldn't save the login in the Keychain: {(r.stderr or '').strip()}")
+
+
+def _keychain_delete() -> None:
+    _security("delete-generic-password", "-s", KEYCHAIN_SERVICE)
+
+
+def _use_keychain() -> bool:
+    if not IS_MAC or os.environ.get("CUG_NO_KEYCHAIN"):
+        return False
+    # Claude Code falls back to the file only when the Keychain can't be used
+    return _keychain_read() is not None or not creds_file().exists()
+
+
+def read_creds() -> dict:
+    """Claude Code's credentials JSON ({"claudeAiOauth": {...}, ...})."""
+    if _use_keychain():
+        return _keychain_read() or {}
+    return _read_json(creds_file())
+
+
+def write_creds(data: dict) -> None:
+    if _use_keychain():
+        if data:
+            _keychain_write(data)
+        else:
+            _keychain_delete()
+        return
+    _write_json_atomic(creds_file(), data, 0o600)
+
+
 # ----------------------------------------------------------------------------- live
 
 def live_login() -> dict:
     """The login Claude Code is using right now: {"oauth": {...}|None, "account": {...}|None}."""
-    creds = _read_json(creds_file())
+    creds = read_creds()
     cj = _read_json(claude_json())
     return {"oauth": creds.get("claudeAiOauth"), "account": cj.get("oauthAccount")}
 
@@ -181,9 +255,9 @@ def _backup_live(tag: str) -> Path | None:
 
 
 def _write_live(login: dict) -> None:
-    creds = _read_json(creds_file())
+    creds = read_creds()
     creds["claudeAiOauth"] = login["oauth"]
-    _write_json_atomic(creds_file(), creds, 0o600)
+    write_creds(creds)
 
     cj_path = claude_json()
     cj = _read_json(cj_path)
@@ -259,7 +333,7 @@ def refresh_live(post_json, force: bool = False) -> bool:
     import paths
 
     with paths.file_lock(store_dir() / ".refresh.lock"):
-        creds = _read_json(creds_file())          # re-read under the lock
+        creds = read_creds()          # re-read under the lock
         oauth = creds.get("claudeAiOauth") or {}
         if not oauth.get("refreshToken"):
             raise RefreshDead("Claude Code has no refresh token — run `claude` and /login.")
@@ -284,9 +358,9 @@ def refresh_live(post_json, force: bool = False) -> bool:
                     new["expiresAt"] = int((time.time() + float(data["expires_in"])) * 1000)
                 if data.get("scope"):
                     new["scopes"] = data["scope"].split()
-                fresh = _read_json(creds_file())
+                fresh = read_creds()
                 fresh["claudeAiOauth"] = new
-                _write_json_atomic(creds_file(), fresh, 0o600)
+                write_creds(fresh)
                 if mode:
                     save_slot(mode, live_login())
                 return True
@@ -319,10 +393,10 @@ def _cli_logout(claude_exe: str | None) -> bool:
 
 
 def _clear_live() -> None:
-    creds = _read_json(creds_file())
+    creds = read_creds()
     if "claudeAiOauth" in creds:
         creds.pop("claudeAiOauth")
-        _write_json_atomic(creds_file(), creds, 0o600)
+        write_creds(creds)
     cj_path = claude_json()
     cj = _read_json(cj_path)
     if "oauthAccount" in cj:

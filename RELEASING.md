@@ -31,9 +31,10 @@ itself (downloaded, checked against its SHA-256 checksum, then `install.sh --upd
    ```
 5. The **Release** workflow (GitHub → Actions) checks that the tag matches `VERSION`, builds
    `claude-usage-gadget.zip` (Linux) and, on a Windows runner, `ClaudeUsageGadget-Setup.exe` and
-   `ClaudeUsageGadget-Portable.exe`, writes `SHA256SUMS` for all three and publishes the release
+   `ClaudeUsageGadget-Portable.exe`, on an Apple Silicon runner `ClaudeUsageGadget-mac.dmg`, writes
+   `SHA256SUMS` for all of them and publishes the release
    with your changelog notes. It then copies the same files into the repo, in
-   `installers/linux/` and `installers/windows/` (with a `SHA256SUMS` in each), and pushes that to
+   `installers/linux/`, `installers/windows/` and `installers/mac/` (with a `SHA256SUMS` in each), and pushes that to
    `main`. It takes about 10 minutes.
 
    Every push of app code to `main` also rebuilds the installers in `installers/linux` and

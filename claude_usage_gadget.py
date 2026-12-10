@@ -30,6 +30,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -45,6 +46,8 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import accounts  # noqa: E402  Personal / Office switching
 if os.name == "nt":
     import look_win as look  # noqa: E402  per-mode wallpaper (Windows)
+elif sys.platform == "darwin":
+    import look_mac as look  # noqa: E402  per-mode wallpaper (macOS)
 else:
     import look  # noqa: E402  per-mode wallpaper + accent colour (GNOME)
 import sessions  # noqa: E402  continue Claude Code chats across accounts
@@ -64,11 +67,22 @@ DEVELOPER_URL = "https://abishek-portfolio.vercel.app"
 import paths  # noqa: E402  per-platform folders (Linux XDG / Windows AppData)
 
 IS_WIN = paths.IS_WIN
+IS_MAC = paths.IS_MAC
 XDG_CONFIG = paths.config_home()
 XDG_STATE = paths.state_home()
 XDG_CACHE = paths.cache_home()
 
 CONFIG_DIR = XDG_CONFIG / APP_ID
+if IS_WIN or IS_MAC:
+    # %APPDATA%\ClaudeUsageGadget\config.json / ~/Library/Application Support/ClaudeUsageGadget/config.json
+    _old_cfg = CONFIG_DIR
+    CONFIG_DIR = paths.app_support()
+    if (_old_cfg / "config.json").exists() and not (CONFIG_DIR / "config.json").exists():
+        try:
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            (_old_cfg / "config.json").replace(CONFIG_DIR / "config.json")
+        except OSError:
+            CONFIG_DIR = _old_cfg
 CONFIG_FILE = CONFIG_DIR / "config.json"
 STATE_FILE = XDG_STATE / APP_ID / "state.json"
 ICON_DIR = XDG_CACHE / APP_ID / "icons"
@@ -381,21 +395,39 @@ def _win_browsers() -> list:
     ]
 
 
+def _mac_browsers() -> list:
+    sup = Path.home() / "Library" / "Application Support"
+
+    def app(name):
+        for base in (Path("/Applications"), Path.home() / "Applications"):
+            if (base / f"{name}.app").exists():
+                return str(base / f"{name}.app")
+        return None
+    return [
+        ("chrome", "Google Chrome", [sup / "Google/Chrome"], app("Google Chrome")),
+        ("brave", "Brave", [sup / "BraveSoftware/Brave-Browser"], app("Brave Browser")),
+        ("edge", "Microsoft Edge", [sup / "Microsoft Edge"], app("Microsoft Edge")),
+        ("chromium", "Chromium", [sup / "Chromium"], app("Chromium")),
+    ]
+
+
 def browser_profiles() -> list[dict]:
     """[{"id": "chrome|Profile 1", "label": "Google Chrome — Work (me@x.com)", ...}]"""
     out = []
     home = Path.home()
-    if IS_WIN:
-        entries = [(bid, bname, dirs, [exe] if exe else []) for bid, bname, dirs, exe in _win_browsers()]
+    native = IS_WIN or IS_MAC
+    if native:
+        entries = [(bid, bname, dirs, [exe] if exe else [])
+                   for bid, bname, dirs, exe in (_win_browsers() if IS_WIN else _mac_browsers())]
     else:
         entries = BROWSERS
     for bid, bname, dirs, exes in entries:
-        exe = next((e for e in exes if e and os.path.exists(e)), None) if IS_WIN else \
+        exe = next((e for e in exes if e and os.path.exists(e)), None) if native else \
             next((shutil.which(e) for e in exes if shutil.which(e)), None)
         if not exe:
             continue
         for d in dirs:
-            ls = Path(d) / "Local State" if IS_WIN else home / d / "Local State"
+            ls = Path(d) / "Local State" if native else home / d / "Local State"
             if not ls.exists():
                 continue
             try:
@@ -421,7 +453,28 @@ def claude_exe() -> str:
             if c.exists():
                 return str(c)
         return "claude"
+    if IS_MAC:     # apps started from Finder get a short PATH, so look in the usual places
+        for c in (Path.home() / ".local" / "bin" / "claude", Path.home() / ".claude" / "local" / "claude",
+                  Path("/opt/homebrew/bin/claude"), Path("/usr/local/bin/claude"),
+                  Path.home() / ".npm-global" / "bin" / "claude", Path.home() / ".bun" / "bin" / "claude"):
+            if c.exists():
+                return str(c)
     return str(Path.home() / ".local" / "bin" / "claude")
+
+
+def open_mac_terminal(cwd: str | None, command: str) -> bool:
+    """macOS: run `command` in a new Terminal window (it stays open afterwards)."""
+    script = (f"cd {shlex.quote(cwd)} && " if cwd else "") + command
+
+    def osa(text):
+        return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    try:
+        subprocess.Popen(["osascript", "-e", f'tell application "Terminal" to do script {osa(script)}',
+                          "-e", 'tell application "Terminal" to activate'],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except OSError:
+        return False
 
 
 def no_window() -> dict:
@@ -445,6 +498,10 @@ def open_win_terminal(cwd: str | None, command: str) -> bool:
 def open_login_terminal() -> bool:
     """Open a terminal running Claude Code so the user can /login with another account."""
     exe = claude_exe()
+    if IS_MAC:
+        return open_mac_terminal(None, 'clear; echo "Type  /login  and sign in with your other account '
+                                 '(e.g. company email)."; echo "When it says you are logged in, type '
+                                 f'/exit and go back to the gadget."; echo; {shlex.quote(exe)}')
     if IS_WIN:
         return open_win_terminal(None, 'echo Type /login and sign in with your other account (e.g. '
                                  'company email), then type /exit and go back to the gadget. && '
@@ -462,6 +519,10 @@ def open_resume_terminal(session: dict, fork: bool = False) -> bool:
     if IS_WIN:
         cmd = f'"{claude_exe()}" --resume {session["id"]}' + (" --fork-session" if fork else "")
         return open_win_terminal(session["cwd"], cmd)
+    if IS_MAC:
+        cmd = f'{shlex.quote(claude_exe())} --resume {shlex.quote(session["id"])}' + \
+            (" --fork-session" if fork else "")
+        return open_mac_terminal(session["cwd"], cmd)
     return open_terminal(sessions.resume_command(session, fork=fork, claude=claude_exe())
                          + '; echo; read -p "Press Enter to close…" _')
 
@@ -491,7 +552,10 @@ def open_in_mode_browser(url: str, cfg: dict) -> bool:
     for p in browser_profiles():
         if p["id"] == choice:
             try:
-                subprocess.Popen([p["exe"], f"--profile-directory={p['dir']}", url],
+                cmd = [p["exe"], f"--profile-directory={p['dir']}", url]
+                if IS_MAC:     # p["exe"] is the .app; `open` hands the link to a running browser
+                    cmd = ["open", "-na", p["exe"], "--args", f"--profile-directory={p['dir']}", url]
+                subprocess.Popen(cmd,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return True
             except OSError:
@@ -571,12 +635,12 @@ def read_claude_code_token() -> tuple[str | None, str | None]:
     env = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
     if env:
         return env.strip(), None
-    if not CLAUDE_CREDENTIALS.exists():
-        return None, "Claude Code is not logged in on this machine"
     try:
-        data = json.loads(CLAUDE_CREDENTIALS.read_text())
-    except (OSError, json.JSONDecodeError) as e:
-        return None, f"Could not read {CLAUDE_CREDENTIALS}: {e}"
+        data = accounts.read_creds()      # the file, or the Keychain on macOS
+    except (OSError, ValueError, accounts.AccountError) as e:
+        return None, f"Could not read Claude Code's login: {e}"
+    if not data:
+        return None, "Claude Code is not logged in on this machine"
     oauth = data.get("claudeAiOauth", data)
     token = oauth.get("accessToken")
     if not token:
@@ -963,16 +1027,16 @@ VSCODE_EXT_MARK = "anthropic.claude-code"   # extension id in the bundled binary
 
 def vscode_claude_pids() -> list[int]:
     """Claude Code processes started by the VS Code extension (also Cursor, VSCodium…)."""
-    if IS_WIN:
+    if IS_WIN or IS_MAC:
         try:
             import psutil  # type: ignore
         except ImportError:
             return []
-        out = []
-        for p in psutil.process_iter(["pid", "name", "exe"]):
+        out, want = [], ("claude.exe" if IS_WIN else "claude")
+        for p in psutil.process_iter(["pid", "name", "exe", "cmdline"]):
             try:
-                exe = (p.info.get("exe") or "").lower()
-                if p.info.get("name", "").lower() == "claude.exe" and VSCODE_EXT_MARK in exe:
+                exe = (p.info.get("exe") or (p.info.get("cmdline") or [""])[0] or "").lower()
+                if os.path.basename(exe) == want and VSCODE_EXT_MARK in exe:
                     out.append(p.info["pid"])
             except Exception:  # noqa: BLE001
                 continue
@@ -1007,7 +1071,7 @@ def restart_vscode_claude(pids: list[int] | None = None) -> int:
     n = 0
     for pid in pids if pids is not None else vscode_claude_pids():
         try:
-            if IS_WIN:
+            if IS_WIN or IS_MAC:
                 import psutil  # type: ignore
                 psutil.Process(pid).terminate()
             else:
@@ -3662,10 +3726,9 @@ def run_gui() -> int:
 # --------------------------------------------------------------------------- #
 
 def main(argv=None) -> int:
-    if not sys.platform.startswith("linux"):
-        print("This gadget is built for Linux.", file=sys.stderr)
+    osname = "Windows" if IS_WIN else "macOS" if IS_MAC else "Linux"
     p = argparse.ArgumentParser(prog=APP_ID, description=f"Claude Usage Gadget {VERSION} for "
-                                f"Linux — developed by {DEVELOPER}")
+                                f"{osname} — developed by {DEVELOPER}")
     p.add_argument("--once", action="store_true", help="print current usage and exit")
     p.add_argument("--json", action="store_true", help="print raw usage JSON and exit")
     p.add_argument("--set-cookie", action="store_true", help="save a claude.ai sessionKey cookie")

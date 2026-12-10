@@ -4,15 +4,19 @@ Where things live on each platform, and a cross-platform file lock.
 Linux:   ~/.config, ~/.local/state, ~/.cache, ~/.local/share   (XDG, overridable by env)
 Windows: %APPDATA%\\ClaudeUsageGadget (settings),
          %LOCALAPPDATA%\\ClaudeUsageGadget\\{state,cache,data}
+macOS:   ~/Library/Application Support/ClaudeUsageGadget/{config,state,data},
+         ~/Library/Caches/ClaudeUsageGadget
 """
 
 from __future__ import annotations
 
 import contextlib
 import os
+import sys
 from pathlib import Path
 
 IS_WIN = os.name == "nt"
+IS_MAC = sys.platform == "darwin"
 APP_DIR_WIN = "ClaudeUsageGadget"
 
 
@@ -20,29 +24,48 @@ def _home() -> Path:
     return Path(os.environ.get("HOME") or os.environ.get("USERPROFILE") or str(Path.home()))
 
 
+def app_support() -> Path:
+    """The folder that holds config.json on Windows and macOS."""
+    if IS_WIN:
+        return Path(os.environ.get("APPDATA", str(_home() / "AppData" / "Roaming"))) / APP_DIR_WIN
+    return _mac_support()
+
+
+def _mac_support() -> Path:
+    return _home() / "Library" / "Application Support" / APP_DIR_WIN
+
+
 def _win_local() -> Path:
     return Path(os.environ.get("LOCALAPPDATA", str(_home() / "AppData" / "Local"))) / APP_DIR_WIN
 
 
 def config_home() -> Path:
+    if IS_MAC:
+        return _mac_support() / "config"
     if IS_WIN:
         return Path(os.environ.get("APPDATA", str(_home() / "AppData" / "Roaming"))) / APP_DIR_WIN
     return Path(os.environ.get("XDG_CONFIG_HOME", str(_home() / ".config")))
 
 
 def state_home() -> Path:
+    if IS_MAC:
+        return _mac_support() / "state"
     if IS_WIN:
         return _win_local() / "state"
     return Path(os.environ.get("XDG_STATE_HOME", str(_home() / ".local" / "state")))
 
 
 def cache_home() -> Path:
+    if IS_MAC:
+        return _home() / "Library" / "Caches" / APP_DIR_WIN
     if IS_WIN:
         return _win_local() / "cache"
     return Path(os.environ.get("XDG_CACHE_HOME", str(_home() / ".cache")))
 
 
 def data_home() -> Path:
+    if IS_MAC:
+        return _mac_support() / "data"
     if IS_WIN:
         return _win_local() / "data"
     return Path(os.environ.get("XDG_DATA_HOME", str(_home() / ".local" / "share")))

@@ -3,10 +3,11 @@
 #   claude-usage-gadget.zip          Linux (GNOME / Ubuntu)
 #   ClaudeUsageGadget-Setup.exe      Windows installer
 #   ClaudeUsageGadget-Portable.exe   Windows single exe
+#   ClaudeUsageGadget-mac.dmg        macOS (Apple Silicon)
 #   SHA256SUMS                       checksums of all of the above
 # and the matching section of CHANGELOG.md as its notes.
 # The same files are then copied into the repo, one folder per operating system:
-#   installers/linux/    installers/windows/
+#   installers/linux/    installers/windows/    installers/mac/
 # Also runs on every push of app code to main (or "Run workflow" in Actions): then it rebuilds the
 # installers in installers/linux and installers/windows without making a release.
 name: Build & release
@@ -49,7 +50,7 @@ jobs:
       - name: Basic checks
         run: |
           python3 -m py_compile *.py
-          bash -n install.sh uninstall.sh get.sh
+          bash -n install.sh uninstall.sh get.sh packaging/mac/build.sh
 
   linux:
     needs: check
@@ -90,8 +91,24 @@ jobs:
             dist/ClaudeUsageGadget-Portable.exe
           if-no-files-found: error
 
+  mac:
+    needs: check
+    runs-on: macos-14          # Apple Silicon
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the app and DMG
+        run: PYTHON=python bash packaging/mac/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: dist/ClaudeUsageGadget-mac.dmg
+          if-no-files-found: error
+
   publish:
-    needs: [linux, windows]
+    needs: [linux, windows, mac]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -104,7 +121,8 @@ jobs:
       - name: Checksums
         run: |
           cd dist
-          sha256sum claude-usage-gadget.zip ClaudeUsageGadget-Setup.exe ClaudeUsageGadget-Portable.exe > SHA256SUMS
+          sha256sum claude-usage-gadget.zip ClaudeUsageGadget-Setup.exe ClaudeUsageGadget-Portable.exe \
+                    ClaudeUsageGadget-mac.dmg > SHA256SUMS
           cat SHA256SUMS
       - name: Release notes from CHANGELOG.md
         run: |
@@ -115,7 +133,8 @@ jobs:
             on {print}
           ' CHANGELOG.md > notes.md
           printf '\n---\n**Linux:** `curl -fsSL https://raw.githubusercontent.com/%s/main/get.sh | bash`\n' "$GITHUB_REPOSITORY" >> notes.md
-          printf '**Windows:** download `ClaudeUsageGadget-Setup.exe` below (or the Portable exe). Windows may warn that the app is from an unknown publisher: choose **More info → Run anyway**.\n\n' >> notes.md
+          printf '**Windows:** download `ClaudeUsageGadget-Setup.exe` below (or the Portable exe). Windows may warn that the app is from an unknown publisher: choose **More info → Run anyway**.\n' >> notes.md
+          printf '**Mac (M1 and newer):** download `ClaudeUsageGadget-mac.dmg`, drag the app to Applications. The first time, open it, then go to System Settings → Privacy & Security → **Open Anyway**.\n\n' >> notes.md
           printf 'Developed by [Abishek Arunachalam](https://abishek-portfolio.vercel.app).\n' >> notes.md
           cat notes.md
       - uses: actions/upload-artifact@v4
@@ -132,6 +151,7 @@ jobs:
             dist/claude-usage-gadget.zip
             dist/ClaudeUsageGadget-Setup.exe
             dist/ClaudeUsageGadget-Portable.exe
+            dist/ClaudeUsageGadget-mac.dmg
             dist/SHA256SUMS
 
       - name: Put the installers in the repo (installers/linux, installers/windows)
@@ -141,6 +161,9 @@ jobs:
           cp dist/ClaudeUsageGadget-Setup.exe dist/ClaudeUsageGadget-Portable.exe installers/windows/
           (cd installers/linux && sha256sum claude-usage-gadget.zip > SHA256SUMS)
           (cd installers/windows && sha256sum ClaudeUsageGadget-Setup.exe ClaudeUsageGadget-Portable.exe > SHA256SUMS)
+          mkdir -p installers/mac
+          cp dist/ClaudeUsageGadget-mac.dmg installers/mac/
+          (cd installers/mac && sha256sum ClaudeUsageGadget-mac.dmg > SHA256SUMS)
           sed -n 's/^VERSION = "\(.*\)"/\1/p' claude_usage_gadget.py | head -1 > installers/VERSION
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"

@@ -1,8 +1,9 @@
 """
-Claude Usage Gadget — Windows app (Qt / PySide6).
+Claude Usage Gadget — Windows and macOS app (Qt / PySide6).
 Developed by Abishek Arunachalam · https://abishek-portfolio.vercel.app
 
-Tray icon: left-click shows/hides the meter, right-click opens the menu, middle-click refreshes.
+Tray / menu-bar icon: left-click shows/hides the meter, right-click opens the menu,
+middle-click refreshes.
 The meter artwork, usage fetching, alerts, accounts and updates are shared with the Linux app
 (claude_usage_gadget.py, desktop_gadget.py, accounts.py, sessions.py, updater.py).
 """
@@ -30,6 +31,8 @@ import updater  # noqa: E402
 APP_TITLE = "Claude Usage Gadget"
 SERVER_NAME = f"ClaudeUsageGadget-{os.environ.get('USERNAME') or os.environ.get('USER') or 'me'}"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+IS_MAC = sys.platform == "darwin"
+LAUNCH_AGENT = os.path.expanduser("~/Library/LaunchAgents/io.github.claudeusagegadget.plist")
 DEV_URL = "https://abishek-portfolio.vercel.app"
 REPO_URL = f"https://github.com/{updater.REPO}"
 
@@ -80,6 +83,8 @@ LEVEL = {"green": "#2ec27e", "yellow": "#e5a50a", "orange": "#ff7800", "red": "#
 # ------------------------------------------------------------------ Windows bits
 
 def autostart_enabled() -> bool:
+    if IS_MAC:
+        return os.path.exists(LAUNCH_AGENT)
     if os.name != "nt":
         return False
     try:
@@ -92,6 +97,21 @@ def autostart_enabled() -> bool:
 
 
 def set_autostart(on: bool) -> None:
+    if IS_MAC:
+        if not on:
+            try:
+                os.remove(LAUNCH_AGENT)
+            except OSError:
+                pass
+            return
+        import plistlib
+        app = updater.mac_app_bundle()
+        args = ["/usr/bin/open", str(app)] if app else [sys.executable, os.path.realpath(__file__)]
+        os.makedirs(os.path.dirname(LAUNCH_AGENT), exist_ok=True)
+        with open(LAUNCH_AGENT, "wb") as fh:
+            plistlib.dump({"Label": "io.github.claudeusagegadget", "ProgramArguments": args,
+                           "RunAtLoad": True, "ProcessType": "Interactive"}, fh)
+        return
     if os.name != "nt":
         return
     import winreg
@@ -106,9 +126,8 @@ def set_autostart(on: bool) -> None:
 
 
 def system_dark() -> bool:
-    if os.name == "nt":
-        import look_win
-        return look_win.system_dark()
+    if os.name == "nt" or IS_MAC:
+        return core.look.system_dark()
     try:
         return QtGui.QGuiApplication.styleHints().colorScheme() == QtCore.Qt.ColorScheme.Dark
     except Exception:  # noqa: BLE001
@@ -133,6 +152,8 @@ class MeterWindow(QtWidgets.QWidget):
         self._last = time.monotonic()
         self.setWindowTitle("Claude Usage Gadget meter")
         self.setAttribute(QtCore.Qt.WA_TranslucentBackground)
+        if IS_MAC:     # keep the meter visible while another app is in front
+            self.setAttribute(QtCore.Qt.WA_MacAlwaysShowToolWindow)
         self.apply_flags()
         self.apply_size()
         self._anim = QtCore.QTimer(self)
@@ -320,7 +341,8 @@ class AccountsDialog(QtWidgets.QDialog):
             w["icon"] = QtWidgets.QLineEdit()
             w["icon"].setMaxLength(4)
             w["icon"].setFixedWidth(48)
-            w["icon"].setToolTip("Any emoji (Win + . opens the emoji picker)")
+            w["icon"].setToolTip("Any emoji (" + ("Ctrl + Cmd + Space" if IS_MAC else "Win + .")
+                                 + " opens the emoji picker)")
             w["icon"].editingFinished.connect(lambda m=mode: self.changed(m, "icon",
                                                                          self.w[m]["icon"].text()))
             w["color"] = QtWidgets.QPushButton()
@@ -610,7 +632,11 @@ class TrayApp(QtCore.QObject):
         self.tray.messageClicked.connect(self.on_message_clicked)
         self.menu = QtWidgets.QMenu()
         self.menu.aboutToShow.connect(lambda: self.build_menu(self.menu))
-        self.tray.setContextMenu(self.menu)
+        self.pending_label = None
+        if not IS_MAC:
+            # on macOS a context menu would take over the left click too, so the menu is
+            # opened from on_tray (right-click) instead
+            self.tray.setContextMenu(self.menu)
         self.tray.show()
 
         self.meter = MeterWindow(self)
@@ -624,8 +650,10 @@ class TrayApp(QtCore.QObject):
             core.save_config(cfg)
             QtCore.QTimer.singleShot(1500, lambda: self.notify_now(
                 "Claude Usage Gadget is running",
-                "Click the ring icon in the taskbar corner (^) to show or hide the meter; "
-                "right-click it for all options."))
+                ("Click the ring icon in the menu bar to show or hide the meter; right-click it "
+                 "for all options." if IS_MAC else
+                 "Click the ring icon in the taskbar corner (^) to show or hide the meter; "
+                 "right-click it for all options.")))
 
         self.poll = QtCore.QTimer(self, singleShot=True)
         self.poll.timeout.connect(self.refresh)
@@ -651,12 +679,28 @@ class TrayApp(QtCore.QObject):
         icon = QtWidgets.QSystemTrayIcon.Warning if urgency == "critical" else \
             QtWidgets.QSystemTrayIcon.Information
         self.pending_action = actions[0][1] if actions else None
+        self.pending_label = actions[0][0] if actions else None
+        if IS_MAC:
+            # unsigned apps can't rely on Qt's notifications on macOS: post through the system,
+            # and offer the button at the top of the menu-bar menu instead
+            if actions:
+                body = f"{body} (Open the menu-bar menu to {actions[0][0].lower()}.)"
+            import subprocess
+
+            def q(t):
+                return '"' + t.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ") + '"'
+            try:
+                subprocess.Popen(["osascript", "-e", f"display notification {q(body)} with title {q(title)}"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
+            return
         if actions:
             body = f"{body}\nClick here to {actions[0][0].lower()}."
         self.tray.showMessage(title, body, icon, 15000 if urgency == "critical" else 8000)
 
     def on_message_clicked(self):
-        fn, self.pending_action = self.pending_action, None
+        fn, self.pending_action, self.pending_label = self.pending_action, None, None
         if fn:
             fn()
 
@@ -707,6 +751,8 @@ class TrayApp(QtCore.QObject):
             self.toggle_meter()
         elif reason == QtWidgets.QSystemTrayIcon.MiddleClick:
             self.refresh()
+        elif reason == QtWidgets.QSystemTrayIcon.Context and IS_MAC:
+            self.build_menu(self.menu).popup(QtGui.QCursor.pos())
 
     def toggle_meter(self):
         if self.meter.isVisible():
@@ -743,6 +789,8 @@ class TrayApp(QtCore.QObject):
             status.append(f"⚠ {mon.error}")
         if status:
             act(" · ".join(status)[:110], None, enabled=False)
+        if self.pending_action and self.pending_label:      # the last notification's button
+            act(f"▶  {self.pending_label[:1].upper()}{self.pending_label[1:]}", self.on_message_clicked)
         if self.update_rel:
             act(f"⬆  Update to v{self.update_rel['version']}", lambda: self.install_update(
                 self.update_rel), "front")
@@ -783,8 +831,8 @@ class TrayApp(QtCore.QObject):
         act("Reset position", self.reset_position, parent=mm)
         act("Set claude.ai cookie…", self.cookie_dialog, "key")
         act("Edit settings file…", lambda: self.open_url(str(core.CONFIG_FILE)), "settings")
-        if os.name == "nt":
-            act("Start with Windows", lambda: (set_autostart(not autostart_enabled())), None,
+        if os.name == "nt" or IS_MAC:
+            act("Start at login" if IS_MAC else "Start with Windows", lambda: (set_autostart(not autostart_enabled())), None,
                 checkable=True, checked=autostart_enabled())
         act("Send test notification", lambda: self.notify_now(
             APP_TITLE, "Notifications are working 👍"), "bell")
@@ -1012,6 +1060,9 @@ class TrayApp(QtCore.QObject):
                 path = updater.download(rel)
                 if os.name == "nt":
                     updater.apply_windows(path, core.VERSION, rel["version"])
+                    self.bridge.call.emit(self.quit)
+                elif IS_MAC:
+                    updater.apply_mac(path, core.VERSION, rel["version"])
                     self.bridge.call.emit(self.quit)
                 else:
                     updater.apply(path, core.VERSION)

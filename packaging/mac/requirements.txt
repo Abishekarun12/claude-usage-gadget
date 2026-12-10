@@ -1,0 +1,4 @@
+PySide6-Essentials>=6.7
+pycairo>=1.26
+psutil>=5.9
+pyinstaller>=6.10

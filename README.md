@@ -2,11 +2,11 @@
 
 # Claude Usage Gadget
 
-**A live fuel-gauge for your Claude plan limits, right on your desktop: Linux and Windows.**
+**A live fuel-gauge for your Claude plan limits, right on your desktop: Linux, Windows and Mac.**
 
 [![Latest release](https://img.shields.io/github/v/release/Abishekarun12/claude-usage-gadget?label=release&color=e8732e)](https://github.com/Abishekarun12/claude-usage-gadget/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3c8f5a)](LICENSE)
-![Platform](https://img.shields.io/badge/platform-Ubuntu%20%2F%20GNOME%20%7C%20Windows%2010%2F11-4a3b30)
+![Platform](https://img.shields.io/badge/platform-Ubuntu%20%2F%20GNOME%20%7C%20Windows%2010%2F11%20%7C%20macOS%20(Apple%20Silicon)-4a3b30)
 
 <img src="docs/images/meter-full.png" width="62%" alt="Full meter: gauge, pump, tank with smoking chimney"> &nbsp; <img src="docs/images/meter-compact-dark.png" width="28%" alt="Compact see-through meter, dark mode">
 
@@ -24,7 +24,7 @@ Developed by **[Abishek Arunachalam](https://abishek-portfolio.vercel.app)** · 
 - **Light and dark mode**, following Ubuntu's style.
 - **Updates itself** from GitHub Releases.
 
-⬇️ **Downloads, one folder per OS:** [`installers/linux`](installers/linux) · [`installers/windows`](installers/windows)
+⬇️ **Downloads, one folder per OS:** [`installers/linux`](installers/linux) · [`installers/windows`](installers/windows) · [`installers/mac`](installers/mac)
 
 📘 **Full illustrated guide (PDF):** [docs/Claude-Usage-Gadget-Guide.pdf](docs/Claude-Usage-Gadget-Guide.pdf)
 
@@ -73,6 +73,23 @@ The app isn't code-signed yet, so Windows SmartScreen may say *"Windows protecte
 - Uninstall from **Settings → Apps → Claude Usage Gadget**. It asks whether to remove your settings and saved logins too.
 
 Build it yourself (scripts in [`packaging/windows`](packaging/windows)): `powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1` (needs Python 3.12 and, for the installer, Inno Setup 6).
+
+## Install on Mac
+
+macOS 12 or newer on Apple Silicon (M1, M2, M3, M4). Download **`ClaudeUsageGadget-mac.dmg`** from [`installers/mac`](installers/mac) (or the [latest release](https://github.com/Abishekarun12/claude-usage-gadget/releases/latest)), open it and drag **Claude Usage Gadget** onto **Applications**.
+
+The app isn't signed by Apple yet. The first time you open it macOS says it can't check it: click **Done**, then **System Settings → Privacy & Security → Open Anyway**. You only do this once.
+
+**Using it on Mac**
+
+- The gauge ring is in the **menu bar** (no Dock icon). **Click**: show or hide the meter. **Right-click / Control-click**: every option.
+- **Personal ⇄ Office** switches Claude Code in Terminal and VS Code, and the **wallpaper**. On a Mac, Claude Code keeps its login in the **Keychain**; the gadget saves and restores it there. The first switch asks to let the app control *System Events* (wallpaper): click **OK**.
+- **Continue a Claude Code chat** opens the chat in Terminal with `claude --resume` (macOS asks once to let the app control Terminal).
+- Notifications come from macOS. When one offers an action (continue the chat, restart VS Code's Claude, update), it's also at the top of the menu-bar menu.
+- **Start at login** is in the menu. Updates download, verify and replace the app in Applications, then restart it.
+- Settings: `~/Library/Application Support/ClaudeUsageGadget/config.json`.
+
+Build it yourself on an Apple Silicon Mac: `bash packaging/mac/build.sh`.
 
 ## Updates
 
