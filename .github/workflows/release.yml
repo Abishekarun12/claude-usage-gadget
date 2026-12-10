@@ -94,6 +94,7 @@ jobs:
   mac:
     needs: check
     runs-on: macos-latest      # Apple Silicon (arm64)
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -109,6 +110,11 @@ jobs:
 
   publish:
     needs: [linux, windows, mac]
+    # a busy macOS queue shouldn't hold back the Linux and Windows installers on main;
+    # a tagged release still needs all three
+    if: >-
+      always() && needs.linux.result == 'success' && needs.windows.result == 'success' &&
+      (needs.mac.result == 'success' || !startsWith(github.ref, 'refs/tags/'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -122,7 +128,7 @@ jobs:
         run: |
           cd dist
           sha256sum claude-usage-gadget.zip ClaudeUsageGadget-Setup.exe ClaudeUsageGadget-Portable.exe \
-                    ClaudeUsageGadget-mac.dmg > SHA256SUMS
+                    $(ls ClaudeUsageGadget-mac.dmg 2>/dev/null) > SHA256SUMS
           cat SHA256SUMS
       - name: Release notes from CHANGELOG.md
         run: |
@@ -161,9 +167,13 @@ jobs:
           cp dist/ClaudeUsageGadget-Setup.exe dist/ClaudeUsageGadget-Portable.exe installers/windows/
           (cd installers/linux && sha256sum claude-usage-gadget.zip > SHA256SUMS)
           (cd installers/windows && sha256sum ClaudeUsageGadget-Setup.exe ClaudeUsageGadget-Portable.exe > SHA256SUMS)
-          mkdir -p installers/mac
-          cp dist/ClaudeUsageGadget-mac.dmg installers/mac/
-          (cd installers/mac && sha256sum ClaudeUsageGadget-mac.dmg > SHA256SUMS)
+          if [ -f dist/ClaudeUsageGadget-mac.dmg ]; then
+            mkdir -p installers/mac
+            cp dist/ClaudeUsageGadget-mac.dmg installers/mac/
+            (cd installers/mac && sha256sum ClaudeUsageGadget-mac.dmg > SHA256SUMS)
+          else
+            echo "::warning::No Mac build this time (runner queue); installers/mac keeps the previous DMG"
+          fi
           sed -n 's/^VERSION = "\(.*\)"/\1/p' claude_usage_gadget.py | head -1 > installers/VERSION
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
