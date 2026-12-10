@@ -93,7 +93,7 @@ jobs:
 
   mac:
     needs: check
-    runs-on: macos-latest      # Apple Silicon (arm64)
+    runs-on: macos-15          # Apple Silicon (arm64)
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
