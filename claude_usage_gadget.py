@@ -43,7 +43,10 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import accounts  # noqa: E402  Personal / Office switching
-import look  # noqa: E402  per-mode wallpaper + accent colour
+if os.name == "nt":
+    import look_win as look  # noqa: E402  per-mode wallpaper (Windows)
+else:
+    import look  # noqa: E402  per-mode wallpaper + accent colour (GNOME)
 import sessions  # noqa: E402  continue Claude Code chats across accounts
 import updater  # noqa: E402  updates from GitHub Releases
 
@@ -58,9 +61,12 @@ DEVELOPER_URL = "https://abishek-portfolio.vercel.app"
 # Paths & config
 # --------------------------------------------------------------------------- #
 
-XDG_CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-XDG_STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"))
-XDG_CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+import paths  # noqa: E402  per-platform folders (Linux XDG / Windows AppData)
+
+IS_WIN = paths.IS_WIN
+XDG_CONFIG = paths.config_home()
+XDG_STATE = paths.state_home()
+XDG_CACHE = paths.cache_home()
 
 CONFIG_DIR = XDG_CONFIG / APP_ID
 CONFIG_FILE = CONFIG_DIR / "config.json"
@@ -354,16 +360,42 @@ BROWSERS = [
 ]
 
 
+def _win_browsers() -> list:
+    local = Path(os.environ.get("LOCALAPPDATA", ""))
+    progs = [Path(os.environ.get(k, "")) for k in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
+
+    def find(*rel):
+        for base in progs:
+            for r in rel:
+                if (base / r).exists():
+                    return str(base / r)
+        return None
+    return [
+        ("chrome", "Google Chrome", [local / "Google/Chrome/User Data"],
+         find("Google/Chrome/Application/chrome.exe")),
+        ("brave", "Brave", [local / "BraveSoftware/Brave-Browser/User Data"],
+         find("BraveSoftware/Brave-Browser/Application/brave.exe")),
+        ("edge", "Microsoft Edge", [local / "Microsoft/Edge/User Data"],
+         find("Microsoft/Edge/Application/msedge.exe")),
+        ("chromium", "Chromium", [local / "Chromium/User Data"], find("Chromium/Application/chrome.exe")),
+    ]
+
+
 def browser_profiles() -> list[dict]:
     """[{"id": "chrome|Profile 1", "label": "Google Chrome — Work (me@x.com)", ...}]"""
     out = []
     home = Path.home()
-    for bid, bname, dirs, exes in BROWSERS:
-        exe = next((shutil.which(e) for e in exes if shutil.which(e)), None)
+    if IS_WIN:
+        entries = [(bid, bname, dirs, [exe] if exe else []) for bid, bname, dirs, exe in _win_browsers()]
+    else:
+        entries = BROWSERS
+    for bid, bname, dirs, exes in entries:
+        exe = next((e for e in exes if e and os.path.exists(e)), None) if IS_WIN else \
+            next((shutil.which(e) for e in exes if shutil.which(e)), None)
         if not exe:
             continue
         for d in dirs:
-            ls = home / d / "Local State"
+            ls = Path(d) / "Local State" if IS_WIN else home / d / "Local State"
             if not ls.exists():
                 continue
             try:
@@ -379,12 +411,44 @@ def browser_profiles() -> list[dict]:
 
 
 def claude_exe() -> str:
-    return shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
+    found = shutil.which("claude")
+    if found:
+        return found
+    if IS_WIN:
+        for c in (Path.home() / ".local" / "bin" / "claude.exe",
+                  Path(os.environ.get("APPDATA", "")) / "npm" / "claude.cmd",
+                  Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "claude" / "claude.exe"):
+            if c.exists():
+                return str(c)
+        return "claude"
+    return str(Path.home() / ".local" / "bin" / "claude")
+
+
+def no_window() -> dict:
+    """subprocess kwargs that stop a console window flashing up on Windows."""
+    return {"creationflags": 0x08000000} if IS_WIN else {}
+
+
+def open_win_terminal(cwd: str | None, command: str) -> bool:
+    """Windows: run `command` in Windows Terminal (or a cmd window) and keep it open."""
+    cwd = cwd or str(Path.home())
+    try:
+        if shutil.which("wt"):
+            subprocess.Popen(["wt", "-d", cwd, "cmd", "/k", command])
+        else:
+            subprocess.Popen(["cmd", "/c", "start", "Claude", "cmd", "/k", command], cwd=cwd)
+        return True
+    except OSError:
+        return False
 
 
 def open_login_terminal() -> bool:
     """Open a terminal running Claude Code so the user can /login with another account."""
     exe = claude_exe()
+    if IS_WIN:
+        return open_win_terminal(None, 'echo Type /login and sign in with your other account (e.g. '
+                                 'company email), then type /exit and go back to the gadget. && '
+                                 f'"{exe}"')
     return open_terminal(
         'echo "Type  /login  and sign in with your other account (e.g. company email)."; '
         'echo "When it says you are logged in, type /exit and go back to the gadget."; echo; '
@@ -395,6 +459,9 @@ def open_resume_terminal(session: dict, fork: bool = False) -> bool:
     """Continue a Claude Code chat (with whichever account is active now) in a terminal."""
     if not os.path.isdir(session.get("cwd", "")):
         return False
+    if IS_WIN:
+        cmd = f'"{claude_exe()}" --resume {session["id"]}' + (" --fork-session" if fork else "")
+        return open_win_terminal(session["cwd"], cmd)
     return open_terminal(sessions.resume_command(session, fork=fork, claude=claude_exe())
                          + '; echo; read -p "Press Enter to close…" _')
 
@@ -533,7 +600,8 @@ def claude_code_user_agent() -> str:
     ver = "2.1.85"
     exe = shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
     try:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=8).stdout
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=8,
+                             **no_window()).stdout
         tok = out.strip().split()[0] if out.strip() else ""
         if tok[:1].isdigit():
             ver = tok
@@ -895,6 +963,20 @@ VSCODE_EXT_MARK = "anthropic.claude-code"   # extension id in the bundled binary
 
 def vscode_claude_pids() -> list[int]:
     """Claude Code processes started by the VS Code extension (also Cursor, VSCodium…)."""
+    if IS_WIN:
+        try:
+            import psutil  # type: ignore
+        except ImportError:
+            return []
+        out = []
+        for p in psutil.process_iter(["pid", "name", "exe"]):
+            try:
+                exe = (p.info.get("exe") or "").lower()
+                if p.info.get("name", "").lower() == "claude.exe" and VSCODE_EXT_MARK in exe:
+                    out.append(p.info["pid"])
+            except Exception:  # noqa: BLE001
+                continue
+        return out
     pids, me = [], os.getuid()
     for d in Path("/proc").iterdir():
         if not d.name.isdigit():
@@ -925,9 +1007,13 @@ def restart_vscode_claude(pids: list[int] | None = None) -> int:
     n = 0
     for pid in pids if pids is not None else vscode_claude_pids():
         try:
-            os.kill(pid, _sig.SIGTERM)
+            if IS_WIN:
+                import psutil  # type: ignore
+                psutil.Process(pid).terminate()
+            else:
+                os.kill(pid, _sig.SIGTERM)
             n += 1
-        except OSError:
+        except Exception:  # noqa: BLE001
             pass
     return n
 
@@ -935,10 +1021,16 @@ def restart_vscode_claude(pids: list[int] | None = None) -> int:
 _live_notes: list = []   # keep notifications with buttons alive until clicked
 
 
+NOTIFY_HOOK = None          # Windows app: callable(title, body, urgency, actions)
+
+
 def notify_with_action(title: str, body: str, action_label: str, on_action,
                        urgency: str = "normal", more: list | None = None) -> None:
     """Notification with buttons (falls back to a plain one if buttons aren't supported).
     `more` = extra [(label, callback), ...] buttons."""
+    if NOTIFY_HOOK:
+        NOTIFY_HOOK(title, body, urgency, [(action_label, on_action)] + list(more or []))
+        return
     try:
         import gi
         gi.require_version("Notify", "0.7")
@@ -970,6 +1062,9 @@ def notify_with_action(title: str, body: str, action_label: str, on_action,
 
 def send_notification(title: str, body: str, urgency: str = "normal",
                       icon: str | None = None) -> None:
+    if NOTIFY_HOOK:
+        NOTIFY_HOOK(title, body, urgency, [])
+        return
     global _notify_ready
     icon = icon or "dialog-information"
     # 1) libnotify via GObject introspection

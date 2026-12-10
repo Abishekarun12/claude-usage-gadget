@@ -11,6 +11,7 @@ Self-update from GitHub Releases.
 from __future__ import annotations
 
 import hashlib
+import sys
 import json
 import os
 import re
@@ -26,8 +27,25 @@ REPO = "Abishekarun12/claude-usage-gadget"
 API_LATEST = os.environ.get("CUG_UPDATE_API",   # override only for testing
                             f"https://api.github.com/repos/{REPO}/releases/latest")
 RELEASES_PAGE = f"https://github.com/{REPO}/releases"
-ZIP_NAME = "claude-usage-gadget.zip"
+ZIP_NAME = "claude-usage-gadget.zip"                 # Linux
+WIN_SETUP = "ClaudeUsageGadget-Setup.exe"             # Windows, installed
+WIN_PORTABLE = "ClaudeUsageGadget-Portable.exe"       # Windows, portable
 SUMS_NAME = "SHA256SUMS"
+IS_WIN = os.name == "nt"
+
+
+def is_portable() -> bool:
+    """Windows: running the single portable exe (not from the installed folder)."""
+    if not IS_WIN or not getattr(sys, "frozen", False):
+        return False
+    installed = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "ClaudeUsageGadget"
+    return not str(Path(sys.executable).resolve()).lower().startswith(str(installed).lower())
+
+
+def wanted_asset() -> str:
+    if IS_WIN:
+        return WIN_PORTABLE if is_portable() else WIN_SETUP
+    return ZIP_NAME
 CHECK_EVERY = 24 * 3600
 
 
@@ -41,8 +59,8 @@ def parse_version(v: str) -> tuple:
 
 
 def _state_file() -> Path:
-    base = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state")))
-    return base / "claude-usage-gadget" / "update.json"
+    import paths
+    return paths.state_home() / "claude-usage-gadget" / "update.json"
 
 
 def load_state() -> dict:
@@ -77,12 +95,14 @@ def _get(url: str, timeout: float = 30, accept: str = "application/octet-stream"
 def latest_release(api_url: str = API_LATEST) -> dict:
     data = json.loads(_get(api_url, accept="application/vnd.github+json").decode())
     assets = {a.get("name"): a.get("browser_download_url") for a in data.get("assets", [])}
-    if ZIP_NAME not in assets or SUMS_NAME not in assets:
+    name = wanted_asset()
+    if name not in assets or SUMS_NAME not in assets:
         raise UpdateError("The latest release is missing its download files.")
     return {"version": ".".join(map(str, parse_version(data.get("tag_name", "")))),
             "tag": data.get("tag_name", ""), "name": data.get("name") or data.get("tag_name", ""),
             "notes": (data.get("body") or "").strip(), "url": data.get("html_url") or RELEASES_PAGE,
-            "zip_url": assets[ZIP_NAME], "sums_url": assets[SUMS_NAME],
+            "asset": name, "asset_url": assets[name], "zip_url": assets[name],
+            "sums_url": assets[SUMS_NAME],
             "published": data.get("published_at", "")}
 
 
@@ -127,20 +147,26 @@ def _safe_extract(zf: zipfile.ZipFile, dest: Path) -> None:
 
 
 def download(rel: dict) -> Path:
-    """Download + verify + unpack. Returns the folder that contains install.sh."""
+    """Download + verify (SHA-256). Linux: unpacks and returns the folder with install.sh.
+    Windows: returns the verified .exe."""
+    name = rel.get("asset") or ZIP_NAME
     work = Path(tempfile.mkdtemp(prefix="cug-update-"))
-    zip_bytes = _get(rel["zip_url"], timeout=120)
+    zip_bytes = _get(rel.get("asset_url") or rel["zip_url"], timeout=180)
     sums = _get(rel["sums_url"]).decode(errors="replace")
     expected = None
     for line in sums.splitlines():
         parts = line.split()
-        if len(parts) >= 2 and parts[-1].lstrip("*") == ZIP_NAME:
+        if len(parts) >= 2 and parts[-1].lstrip("*") == name:
             expected = parts[0].lower()
     if not expected:
-        raise UpdateError("SHA256SUMS doesn't list the zip — update cancelled.")
+        raise UpdateError("SHA256SUMS doesn't list the download — update cancelled.")
     actual = hashlib.sha256(zip_bytes).hexdigest()
     if actual != expected:
         raise UpdateError("Downloaded file failed its checksum — update cancelled.")
+    if name.endswith(".exe"):
+        exe = work / name
+        exe.write_bytes(zip_bytes)
+        return exe
     (work / ZIP_NAME).write_bytes(zip_bytes)
     with zipfile.ZipFile(work / ZIP_NAME) as zf:
         _safe_extract(zf, work / "src")
@@ -150,10 +176,51 @@ def download(rel: dict) -> Path:
     return hits[0].parent
 
 
+def _result_file() -> Path:
+    import paths
+    return paths.cache_home() / "claude-usage-gadget" / "update-result.json"
+
+
+def apply_windows(exe: Path, from_version: str, to_version: str) -> None:
+    """Installed: run the new setup silently (it closes us and starts the new version).
+    Portable: swap our exe for the new one and start it."""
+    rf = _result_file()
+    rf.parent.mkdir(parents=True, exist_ok=True)
+    rf.write_text(json.dumps({"from": from_version, "to": to_version, "relogin": False}))
+    flags = 0x00000008 | 0x00000200          # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    if exe.name == WIN_SETUP:
+        subprocess.Popen([str(exe), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+                          "/CLOSEAPPLICATIONS", "/FORCECLOSEAPPLICATIONS"],
+                         creationflags=flags, close_fds=True)
+        return
+    me = Path(sys.executable)
+    old = me.with_suffix(".old.exe")
+    try:
+        if old.exists():
+            old.unlink()
+        me.rename(old)                       # a running exe can be renamed, not overwritten
+        shutil.copy2(exe, me)
+    except OSError as e:
+        if old.exists() and not me.exists():
+            old.rename(me)
+        raise UpdateError(f"Couldn't replace the app file: {e}") from e
+    subprocess.Popen([str(me), "--cmd", "after-update"], creationflags=flags, close_fds=True)
+
+
+def cleanup_portable_leftover() -> None:
+    if IS_WIN and getattr(sys, "frozen", False):
+        old = Path(sys.executable).with_suffix(".old.exe")
+        try:
+            if old.exists():
+                old.unlink()
+        except OSError:
+            pass
+
+
 def apply(src_dir: Path, from_version: str) -> subprocess.Popen:
     """Run install.sh --update detached: it stops this gadget, copies files, starts the new one."""
-    log = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / \
-        "claude-usage-gadget" / "update.log"
+    import paths
+    log = paths.cache_home() / "claude-usage-gadget" / "update.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, CUG_UPDATE_FROM=from_version)
     fh = open(log, "a")

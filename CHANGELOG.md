@@ -6,6 +6,7 @@ The release workflow uses the section for each version as its GitHub release not
 ## [2.0.0] - 2026-12-10
 
 ### Added
+- **Windows 10/11 app**: installer (`ClaudeUsageGadget-Setup.exe`, per-user, no admin) and portable exe. Tray icon, the same desktop meter, alerts, Personal / Office switching with per-mode wallpaper, Continue a chat, log out per account, light/dark, and self-updates.
 - Desktop meter in the style of a fuel gauge: gauge with pump, read-out lines, optional tank with a smoking chimney.
 - Compact see-through meter; clicks on empty parts go through to the desktop. Lock position, Always on top, sizes.
 - GNOME top-bar button: left-click shows or hides the meter, right-click opens the actions bar, middle-click refreshes.

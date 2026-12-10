@@ -28,7 +28,7 @@ MODE_LABELS = {"personal": "Personal", "office": "Office"}
 
 
 def _home() -> Path:
-    return Path(os.environ.get("HOME", str(Path.home())))
+    return Path(os.environ.get("HOME") or os.environ.get("USERPROFILE") or str(Path.home()))
 
 
 def claude_dir() -> Path:
@@ -47,8 +47,8 @@ def claude_json() -> Path:
 
 
 def store_dir() -> Path:
-    base = Path(os.environ.get("XDG_DATA_HOME", str(_home() / ".local" / "share")))
-    return base / "claude-usage-gadget" / "accounts"
+    import paths
+    return paths.data_home() / "claude-usage-gadget" / "accounts"
 
 
 def slot_dir(mode: str) -> Path:
@@ -255,13 +255,10 @@ def refresh_live(post_json, force: bool = False) -> bool:
     Refresh tokens are single-use, so the new pair is written back to
     ~/.claude/.credentials.json at once (atomic) and to the active saved slot.
     Returns True if the token was renewed. Nothing is changed if renewal fails."""
-    import fcntl
     import time
+    import paths
 
-    lock_path = store_dir() / ".refresh.lock"
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(lock_path, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with paths.file_lock(store_dir() / ".refresh.lock"):
         creds = _read_json(creds_file())          # re-read under the lock
         oauth = creds.get("claudeAiOauth") or {}
         if not oauth.get("refreshToken"):
@@ -306,15 +303,16 @@ def _cli_logout(claude_exe: str | None) -> bool:
     """Use Claude Code's own `claude auth logout` (it may also end the login on Anthropic's
     side). Only runs it after `claude auth --help` confirms the command exists."""
     import subprocess
-    if not claude_exe or not os.path.exists(claude_exe):
+    if not claude_exe or (not os.path.exists(claude_exe) and not shutil.which(claude_exe)):
         return False
     try:
+        nw = {"creationflags": 0x08000000} if os.name == "nt" else {}
         h = subprocess.run([claude_exe, "auth", "--help"], capture_output=True, text=True,
-                           timeout=15, stdin=subprocess.DEVNULL)
+                           timeout=15, stdin=subprocess.DEVNULL, **nw)
         if "logout" not in (h.stdout + h.stderr):
             return False
         r = subprocess.run([claude_exe, "auth", "logout"], capture_output=True, text=True,
-                           timeout=30, stdin=subprocess.DEVNULL)
+                           timeout=30, stdin=subprocess.DEVNULL, **nw)
         return r.returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False

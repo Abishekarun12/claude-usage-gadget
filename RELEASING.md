@@ -30,7 +30,12 @@ itself (downloaded, checked against its SHA-256 checksum, then `install.sh --upd
    git push origin main --tags
    ```
 5. The **Release** workflow (GitHub → Actions) checks that the tag matches `VERSION`, builds
-   `claude-usage-gadget.zip` and `SHA256SUMS`, and publishes the release with your changelog notes.
+   `claude-usage-gadget.zip` (Linux) and, on a Windows runner, `ClaudeUsageGadget-Setup.exe` and
+   `ClaudeUsageGadget-Portable.exe`, writes `SHA256SUMS` for all three and publishes the release
+   with your changelog notes. It takes about 10 minutes.
+
+   To try a Windows build without releasing: GitHub → Actions → Release → **Run workflow**. The
+   exes are attached to that run as a downloadable artifact.
 6. Within a day, every user's gadget offers the update. Anyone can update immediately with
    *Check for updates…* in the menu or `claude-usage-gadget --update`.
 

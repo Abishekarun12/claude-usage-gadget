@@ -1,22 +1,27 @@
 # Publishes a GitHub release when you push a version tag, e.g.:  git tag v2.1.0 && git push origin v2.1.0
-# The release gets claude-usage-gadget.zip + SHA256SUMS (what the in-app updater downloads)
+# The release gets (what the in-app updaters download):
+#   claude-usage-gadget.zip          Linux (GNOME / Ubuntu)
+#   ClaudeUsageGadget-Setup.exe      Windows installer
+#   ClaudeUsageGadget-Portable.exe   Windows single exe
+#   SHA256SUMS                       checksums of all of the above
 # and the matching section of CHANGELOG.md as its notes.
 name: Release
 
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:        # "Run workflow" builds the files without publishing (download them from the run)
 
 permissions:
   contents: write
 
 jobs:
-  release:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - name: Check that the tag matches VERSION in the code
+        if: startsWith(github.ref, 'refs/tags/')
         run: |
           TAG="${GITHUB_REF_NAME#v}"
           CODE="$(sed -n 's/^VERSION = "\(.*\)"/\1/p' claude_usage_gadget.py | head -1)"
@@ -25,24 +30,64 @@ jobs:
             echo "::error::Tag v$TAG doesn't match VERSION = \"$CODE\" in claude_usage_gadget.py"
             exit 1
           fi
-
       - name: Basic checks
         run: |
           python3 -m py_compile *.py
           bash -n install.sh uninstall.sh get.sh
 
-      - name: Build the release zip and checksum
+  linux:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the Linux zip
         run: |
           mkdir -p dist/claude-usage-gadget
-          cp -r claude_usage_gadget.py desktop_gadget.py accounts.py look.py sessions.py updater.py \
-                install.sh uninstall.sh README.md LICENSE CHANGELOG.md gnome-extension \
-                dist/claude-usage-gadget/
+          cp -r claude_usage_gadget.py desktop_gadget.py accounts.py look.py look_win.py paths.py \
+                sessions.py updater.py install.sh uninstall.sh README.md LICENSE CHANGELOG.md \
+                gnome-extension dist/claude-usage-gadget/
           chmod +x dist/claude-usage-gadget/*.sh dist/claude-usage-gadget/claude_usage_gadget.py
-          cd dist
-          zip -qr claude-usage-gadget.zip claude-usage-gadget
-          sha256sum claude-usage-gadget.zip > SHA256SUMS
-          cat SHA256SUMS
+          cd dist && zip -qr claude-usage-gadget.zip claude-usage-gadget
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/claude-usage-gadget.zip
 
+  windows:
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Build the exes
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File windows\build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/ClaudeUsageGadget-Setup.exe
+            dist/ClaudeUsageGadget-Portable.exe
+          if-no-files-found: error
+
+  publish:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum claude-usage-gadget.zip ClaudeUsageGadget-Setup.exe ClaudeUsageGadget-Portable.exe > SHA256SUMS
+          cat SHA256SUMS
       - name: Release notes from CHANGELOG.md
         run: |
           V="${GITHUB_REF_NAME#v}"
@@ -51,14 +96,23 @@ jobs:
             on && /^## \[/ {exit}
             on {print}
           ' CHANGELOG.md > notes.md
-          printf '\n---\nInstall or update: see the [README](https://github.com/%s#install). Developed by [Abishek Arunachalam](https://abishek-portfolio.vercel.app).\n' "$GITHUB_REPOSITORY" >> notes.md
+          printf '\n---\n**Linux:** `curl -fsSL https://raw.githubusercontent.com/%s/main/get.sh | bash`\n' "$GITHUB_REPOSITORY" >> notes.md
+          printf '**Windows:** download `ClaudeUsageGadget-Setup.exe` below (or the Portable exe). Windows may warn that the app is from an unknown publisher: choose **More info → Run anyway**.\n\n' >> notes.md
+          printf 'Developed by [Abishek Arunachalam](https://abishek-portfolio.vercel.app).\n' >> notes.md
           cat notes.md
-
+      - uses: actions/upload-artifact@v4
+        if: "!startsWith(github.ref, 'refs/tags/')"
+        with:
+          name: all-files
+          path: dist/*
       - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           name: "Claude Usage Gadget ${{ github.ref_name }}"
           body_path: notes.md
           files: |
             dist/claude-usage-gadget.zip
+            dist/ClaudeUsageGadget-Setup.exe
+            dist/ClaudeUsageGadget-Portable.exe
             dist/SHA256SUMS

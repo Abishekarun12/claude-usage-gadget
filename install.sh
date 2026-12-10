@@ -102,6 +102,7 @@ install -m 644 "$SRC_DIR/accounts.py" "$INSTALL_DIR/accounts.py"
 install -m 644 "$SRC_DIR/look.py" "$INSTALL_DIR/look.py"
 install -m 644 "$SRC_DIR/sessions.py" "$INSTALL_DIR/sessions.py"
 install -m 644 "$SRC_DIR/updater.py" "$INSTALL_DIR/updater.py"
+install -m 644 "$SRC_DIR/paths.py" "$INSTALL_DIR/paths.py"
 # stop an older running copy so the new version starts cleanly
 pkill -f "$INSTALL_DIR/claude_usage_gadget.py" 2>/dev/null || true
 pkill -f "$BIN_DIR/$APP_ID" 2>/dev/null || true

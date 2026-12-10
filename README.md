@@ -1,12 +1,12 @@
 <div align="center">
 
-# Claude Usage Gadget for Linux
+# Claude Usage Gadget
 
-**A live fuel-gauge for your Claude plan limits, right on your Linux desktop.**
+**A live fuel-gauge for your Claude plan limits, right on your desktop: Linux and Windows.**
 
 [![Latest release](https://img.shields.io/github/v/release/Abishekarun12/claude-usage-gadget?label=release&color=e8732e)](https://github.com/Abishekarun12/claude-usage-gadget/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3c8f5a)](LICENSE)
-![Platform](https://img.shields.io/badge/platform-Ubuntu%20%2F%20GNOME-4a3b30)
+![Platform](https://img.shields.io/badge/platform-Ubuntu%20%2F%20GNOME%20%7C%20Windows%2010%2F11-4a3b30)
 
 <img src="docs/images/meter-full.png" width="62%" alt="Full meter: gauge, pump, tank with smoking chimney"> &nbsp; <img src="docs/images/meter-compact-dark.png" width="28%" alt="Compact see-through meter, dark mode">
 
@@ -26,7 +26,7 @@ Developed by **[Abishek Arunachalam](https://abishek-portfolio.vercel.app)** · 
 
 📘 **Full illustrated guide (PDF):** [docs/Claude-Usage-Gadget-Guide.pdf](docs/Claude-Usage-Gadget-Guide.pdf)
 
-## Install
+## Install on Linux
 
 **One command** (Ubuntu / GNOME; run as your normal user, not with sudo):
 
@@ -46,6 +46,31 @@ It downloads the latest release, checks its SHA-256 checksum and runs the instal
    ```
 3. Log out and back in once.
 </details>
+
+## Install on Windows
+
+Windows 10 or 11 (64-bit). From the [latest release](https://github.com/Abishekarun12/claude-usage-gadget/releases/latest) download one of:
+
+| File | What it is |
+|---|---|
+| **`ClaudeUsageGadget-Setup.exe`** (recommended) | Installs for your user only, no administrator rights. Adds a Start-menu entry and starts with Windows (you can untick that). |
+| `ClaudeUsageGadget-Portable.exe` | One file that runs from anywhere (a USB stick, Downloads). Nothing is installed. |
+
+The app isn't code-signed yet, so Windows SmartScreen may say *"Windows protected your PC"*. Click **More info → Run anyway**. You can check the download against `SHA256SUMS` in the release: `Get-FileHash .\ClaudeUsageGadget-Setup.exe` in PowerShell.
+
+**Using it on Windows**
+
+- The gauge ring appears in the taskbar corner. If you don't see it, click the **^** arrow and drag it onto the taskbar.
+- **Left-click**: show or hide the meter. **Right-click**: every option. **Middle-click**: refresh.
+- The meter works as on Linux: drag it anywhere, flip the Personal/Office toggle on it, double-click for details, right-click for the menu.
+- **Personal ⇄ Office** switches Claude Code (terminal and VS Code) and the **wallpaper**. Name, icon, badge colour, wallpaper and browser are set per mode under *Personal / Office settings…*. (The accent colour is a GNOME feature and isn't changed on Windows.)
+- **Continue a Claude Code chat** opens the chat in Windows Terminal (or Command Prompt) with `claude --resume`.
+- Notifications appear as Windows notifications; click one to do what it offers (continue the chat, restart VS Code's Claude, update).
+- Updates: the app checks GitHub daily. *Update now* downloads the new version, checks its SHA-256, and either runs the new setup silently or swaps the portable exe. The app restarts by itself.
+- Settings live in `%APPDATA%\ClaudeUsageGadget\config.json`; saved logins and state in `%LOCALAPPDATA%\ClaudeUsageGadget`. The same command-line options work, e.g. `ClaudeUsageGadget.exe --mode office`.
+- Uninstall from **Settings → Apps → Claude Usage Gadget**. It asks whether to remove your settings and saved logins too.
+
+Build it yourself: `powershell -ExecutionPolicy Bypass -File windows\build.ps1` (needs Python 3.12 and, for the installer, Inno Setup 6).
 
 ## Updates
 

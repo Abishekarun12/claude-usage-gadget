@@ -19,7 +19,8 @@ from pathlib import Path
 
 def projects_dir() -> Path:
     env = os.environ.get("CLAUDE_CONFIG_DIR")
-    base = Path(env) if env else Path(os.environ.get("HOME", str(Path.home()))) / ".claude"
+    home = os.environ.get("HOME") or os.environ.get("USERPROFILE") or str(Path.home())
+    base = Path(env) if env else Path(home) / ".claude"
     return base / "projects"
 
 
