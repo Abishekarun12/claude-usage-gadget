@@ -6,6 +6,7 @@ The release workflow uses the section for each version as its GitHub release not
 ## [2.0.0] - 2026-12-10
 
 ### Added
+- **Claude model per account**: pick Opus, Sonnet, Haiku, Fable, Opus plan + Sonnet, the account default or any model name for Personal and for Office. Switching mode switches Claude Code's model too (terminal and VS Code). Quick model switch in the actions bar, the menus and `--model`.
 - **Mac app** (Apple Silicon, macOS 12+): DMG, menu-bar icon, the desktop meter, alerts, Personal / Office switching through the Keychain with per-mode wallpaper, Continue a chat in Terminal, start at login, and self-updates.
 - **Windows 10/11 app**: installer (`ClaudeUsageGadget-Setup.exe`, per-user, no admin) and portable exe. Tray icon, the same desktop meter, alerts, Personal / Office switching with per-mode wallpaper, Continue a chat, log out per account, light/dark, and self-updates.
 - Desktop meter in the style of a fuel gauge: gauge with pump, read-out lines, optional tank with a smoking chimney.

@@ -155,7 +155,7 @@ Use your own Claude subscription and your company's Claude account side by side,
 - in the meter's right-click menu: **Office mode** check item (on = Office, off = Personal)
 - or in a terminal: `claude-usage-gadget --mode office`, `--mode personal`, or `--mode` to see the current mode
 
-Flipping it changes everything together: the Claude Code login (terminal and VS Code), the **wallpaper**, the **accent colour**, the meter's badge and the top-bar icon. 
+Flipping it changes everything together: the Claude Code login (terminal and VS Code), the **Claude model** you picked for that account, the **wallpaper**, the **accent colour**, the meter's badge and the top-bar icon. 
 
 **VS Code:** a Claude chat that's already open in VS Code keeps the account it started with, and it can even write that login back over your switch. So when you flip the toggle while VS Code has Claude chats open, you get a notification with a **Restart VS Code's Claude** button. The restarted chat then uses the new account. If an open chat writes the old login back, the gadget warns you and offers **Restart & switch again**. Reloading VS Code also works: Ctrl+Shift+P → *Developer: Reload Window*. Set `"vscode_on_switch"` to `"restart"` to always restart without asking, or `"ignore"` to turn this off.
 
@@ -165,6 +165,20 @@ Flipping it changes everything together: the Claude Code login (terminal and VS 
 - In VS Code, restart its Claude after switching, then open the chat from Claude's past conversations.
 - Chats on the claude.ai website stay with the account they were made on.
 - Continuing sends the whole conversation to the active account, so think twice before moving private chats to a company account.
+
+**Choose the Claude model per account:** each column in *Personal / Office settings* has a **Claude model** list. For example, use Opus on your company account and Sonnet on your personal one, so switching mode switches the model as well.
+
+| Choice | What Claude Code uses |
+|---|---|
+| Don't change | whatever it's set to now (the default) |
+| Account default | Claude Code's own default for that account's plan |
+| Opus · Sonnet · Haiku · Fable | that model (Fable depends on your plan) |
+| Opus plan + Sonnet | Opus while planning, Sonnet while making changes (`opusplan`) |
+| Other model name… | any name Claude Code accepts, e.g. `claude-opus-5-5` or `opus[1m]` |
+
+To change the model right away, use the ✦ **model** button in the actions bar, **Model** in the meter's right-click menu, or `claude-usage-gadget --model sonnet` (`--model` alone shows the current model and each mode's choice). That also becomes the active mode's model.
+
+The gadget writes the `model` field of Claude Code's `~/.claude/settings.json`, the same as `/model` does, and keeps every other setting. New chats in the terminal and VS Code use it. A chat that's already open keeps its model until you start a new one or type `/model`. Starting `claude --model …` or setting `ANTHROPIC_MODEL` still overrides it for that session.
 
 **Log out of an account:** each column in *Personal / Office settings* has a **Log out** button (or run `claude-usage-gadget --logout office` in a terminal). It removes that account's saved login and claude.ai cookie from this computer. If it's the account Claude Code is using right now, Claude Code in the terminal and VS Code are logged out too, using Claude Code's own `claude auth logout`. The mode's name, wallpaper and other look settings are kept, so you can log in again later.
 
@@ -177,6 +191,7 @@ Flipping it changes everything together: the Claude Code login (terminal and VS 
 | Wallpaper | any image, or ✕ to leave the wallpaper alone in that mode |
 | Accent colour | Ubuntu's accent colour (Yaru variants on Ubuntu 24.04; GNOME 47+ accent colours) |
 | Browser | browser profile for the gadget's claude.ai links |
+| Claude model | the model Claude Code uses in that mode (see above) |
 | *Use my current desktop look* | saves the wallpaper and accent colour you have right now for that mode |
 
 When you first save your Personal login, your current wallpaper and accent are remembered as the Personal look, so switching back restores your desktop.
@@ -232,6 +247,7 @@ claude-usage-gadget --once         # print usage bars in the terminal
 claude-usage-gadget --json         # raw JSON (handy for scripts / status bars)
 claude-usage-gadget --set-cookie   # save a claude.ai cookie
 claude-usage-gadget --test-notify  # check that notifications work
+claude-usage-gadget --model opus   # Claude Code model for the active mode (--model alone: show)
 claude-usage-gadget --check-update # check GitHub for a new version
 claude-usage-gadget --update       # install the latest version
 ```

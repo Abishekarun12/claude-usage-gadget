@@ -936,6 +936,16 @@ def draw_icon(cr, name: str, size: float = 24, color: str | None = None):
         cr.line_to(15.5, 10.5)
         cr.line_to(13, 13)
         cr.stroke()
+    elif name == "model":                  # a four-point spark: "which Claude model"
+        cr.move_to(12, 3)
+        cr.curve_to(12.6, 8.6, 15.4, 11.4, 21, 12)
+        cr.curve_to(15.4, 12.6, 12.6, 15.4, 12, 21)
+        cr.curve_to(11.4, 15.4, 8.6, 12.6, 3, 12)
+        cr.curve_to(8.6, 11.4, 11.4, 8.6, 12, 3)
+        cr.close_path()
+        cr.stroke()
+        cr.arc(18.5, 5.5, 1.3, 0, 2 * pi)
+        cr.fill()
     elif name == "info":
         cr.arc(12, 12, 8.5, 0, 2 * pi)
         cr.stroke()

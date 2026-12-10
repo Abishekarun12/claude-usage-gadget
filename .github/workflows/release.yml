@@ -60,7 +60,7 @@ jobs:
       - name: Build the Linux zip
         run: |
           mkdir -p dist/claude-usage-gadget
-          cp -r claude_usage_gadget.py desktop_gadget.py accounts.py look.py look_win.py paths.py \
+          cp -r claude_usage_gadget.py desktop_gadget.py accounts.py look.py look_win.py look_mac.py paths.py models.py \
                 sessions.py updater.py install.sh uninstall.sh README.md LICENSE CHANGELOG.md \
                 gnome-extension dist/claude-usage-gadget/
           chmod +x dist/claude-usage-gadget/*.sh dist/claude-usage-gadget/claude_usage_gadget.py

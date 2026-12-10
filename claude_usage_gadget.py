@@ -50,6 +50,7 @@ elif sys.platform == "darwin":
     import look_mac as look  # noqa: E402  per-mode wallpaper (macOS)
 else:
     import look  # noqa: E402  per-mode wallpaper + accent colour (GNOME)
+import models  # noqa: E402  Claude Code model per mode
 import sessions  # noqa: E402  continue Claude Code chats across accounts
 import updater  # noqa: E402  updates from GitHub Releases
 
@@ -149,9 +150,9 @@ DEFAULT_CONFIG = {
     # Personal / Office mode: per-account extras (the Claude Code logins themselves are
     # stored separately in ~/.local/share/claude-usage-gadget/accounts/)
     "modes": {
-        "personal": {"session_key": "", "browser": "", "name": "Personal", "icon": "🏠",
+        "personal": {"session_key": "", "browser": "", "model": "", "name": "Personal", "icon": "🏠",
                      "color": "#3c8f5a", "wallpaper": "", "wallpaper_dark": "", "accent": ""},
-        "office": {"session_key": "", "browser": "", "name": "Office", "icon": "🏢",
+        "office": {"session_key": "", "browser": "", "model": "", "name": "Office", "icon": "🏢",
                    "color": "#3d6fb0", "wallpaper": "", "wallpaper_dark": "", "accent": ""},
     },
     # when you switch Personal/Office while VS Code has Claude chats open:
@@ -349,6 +350,41 @@ def set_mode_setting(mode: str, key: str, value) -> dict:
     cfg.setdefault("modes", {}).setdefault(mode, {})[key] = value
     save_config(cfg)
     return cfg
+
+
+def apply_mode_extras(mode: str, cfg: dict | None = None) -> list[str]:
+    """What a mode brings besides the account: its wallpaper (and accent) and its Claude
+    Code model. Returns what changed, e.g. ["wallpaper", "model (Opus)"]."""
+    m = mode_cfg(cfg or load_config(), mode)
+    changed = list(look.apply(m))
+    want = (m.get("model") or "").strip()
+    try:
+        if models.apply(want):
+            changed.append(f"model ({models.label(want)})")
+    except models.ModelError as e:
+        log(f"model for {mode}: {e}")
+        changed.append(f"model not changed: {e}")
+    return changed
+
+
+def set_active_model(value: str) -> list[str]:
+    """Quick switch from the menus: use `value` now, and remember it for the active mode."""
+    value = (value or "").strip()
+    if not models.valid(value):
+        raise models.ModelError(f"“{value}” isn't a model name Claude Code would accept.")
+    if CURRENT_MODE:
+        set_mode_setting(CURRENT_MODE, "model", value)
+    else:
+        cfg = load_config()
+        cfg["model"] = value
+        save_config(cfg)
+    return [f"model ({models.label(value)})"] if models.apply(value) else []
+
+
+def model_summary() -> str:
+    """Short text for menus: 'Model: Opus' / 'Model: account default'."""
+    cur = models.current()
+    return "Model: " + (models.label(cur) if cur else "account default")
 
 
 def capture_look_if_empty(mode: str) -> None:
@@ -1495,6 +1531,31 @@ def cli_logout(mode: str) -> int:
     return 0
 
 
+def cli_model(value: str) -> int:
+    global CURRENT_MODE
+    CURRENT_MODE = detect_mode()
+    cfg = load_config()
+    if value != "status":
+        try:
+            changed = set_active_model(value)
+        except models.ModelError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 1
+        where = f" ({mode_name(CURRENT_MODE)} mode)" if CURRENT_MODE else ""
+        print(f"Claude Code model{where}: {models.label(value)}" + ("" if changed else " (already set)"))
+        print("New chats in the terminal and VS Code use it; open chats keep theirs until /model.")
+        _poke_gadget("mode-sync")
+        return 0
+    print(model_summary().replace("Model:", "Claude Code model now:"))
+    for m in accounts.MODES:
+        want = mode_cfg(cfg, m).get("model") or ""
+        print(f"  {mode_name(m, cfg):<10} {models.label(want)}")
+    if models.env_override():
+        print(f"Note: ANTHROPIC_MODEL={models.env_override()} is set in this shell and wins over the setting.")
+    print("Choices: " + ", ".join(v for v, _n, _d in models.CHOICES if v) + ", or a full model name")
+    return 0
+
+
 def cli_mode(mode: str | None, save: str | None) -> int:
     try:
         if save:
@@ -1507,7 +1568,7 @@ def cli_mode(mode: str | None, save: str | None) -> int:
             _poke_gadget("mode-sync")
         if mode and mode != "status":
             res = accounts.switch_to(mode)
-            changed_look = look.apply(mode_cfg(load_config(), mode))
+            changed_look = apply_mode_extras(mode)
             if changed_look:
                 print("Changed: " + " and ".join(changed_look))
             if res["changed"]:
@@ -1822,6 +1883,7 @@ def run_gui() -> int:
             self._add("Set claude.ai cookie…", lambda *_: self.cookie_dialog())
             self.menu.append(self.mode_menu_item())
             self.menu.append(self.settings_menu_item())
+            self.menu.append(self.model_menu_item())
             self.menu.append(self.continue_menu_item())
             self.menu.append(self.update_menu_item())
             self.menu.append(self.about_menu_item())
@@ -1932,7 +1994,7 @@ def run_gui() -> int:
                 return
             mon.cfg = load_config()
             mon.switch_mode(mode)
-            changed_look = look.apply(mode_cfg(mon.cfg, mode))
+            changed_look = apply_mode_extras(mode, mon.cfg)
             self.sync_mode_menus()
             self.update_ui()
             self.refresh()
@@ -2009,6 +2071,53 @@ def run_gui() -> int:
             self.mode_menus.append(it)
             self.sync_mode_menus()
             return it
+
+        def model_menu(self) -> "Gtk.Menu":
+            """Radio list of Claude models; picking one switches Claude Code now and is
+            remembered for the active mode."""
+            menu = Gtk.Menu()
+            cur = models.current() or "default"
+            group = None
+            for val, name, desc in models.CHOICES:
+                if not val:
+                    continue
+                it = Gtk.RadioMenuItem.new_with_label_from_widget(group, f"{name} — {desc}")
+                group = it
+                it.set_active(val == cur)
+                it.connect("toggled", lambda w, v=val: w.get_active() and self.pick_model(v))
+                menu.append(it)
+            if cur not in [v for v, _n, _d in models.CHOICES]:
+                it = Gtk.RadioMenuItem.new_with_label_from_widget(group, cur)
+                it.set_active(True)
+                menu.append(it)
+            menu.append(Gtk.SeparatorMenuItem())
+            more = Gtk.MenuItem(label="Model per account / other name…")
+            more.connect("activate", lambda *_: self.accounts_dialog())
+            menu.append(more)
+            menu.show_all()
+            return menu
+
+        def model_menu_item(self):
+            it = Gtk.MenuItem(label=model_summary())
+            it.set_submenu(self.model_menu())
+            it.connect("select", lambda w: (w.set_label(model_summary()),
+                                            w.set_submenu(self.model_menu())))
+            it.show()
+            return it
+
+        def pick_model(self, value):
+            try:
+                changed = set_active_model(value)
+            except models.ModelError as e:
+                send_notification("Couldn't change the Claude model", str(e), "normal")
+                return
+            if changed:
+                where = f" for {mode_name(CURRENT_MODE)}" if CURRENT_MODE else ""
+                send_notification("Claude model changed",
+                                  f"New Claude Code chats{where} use {models.label(value)} "
+                                  "(terminal and VS Code). Open chats keep their model until you "
+                                  "start a new one or type /model.", "low")
+                log(f"model -> {value}")
 
         def settings_menu_item(self):
             it = Gtk.MenuItem(label="Personal / Office settings…")
@@ -2769,6 +2878,7 @@ def run_gui() -> int:
             add("Reset position", lambda *_: self.reset_position())
             m.append(self.g.mode_menu_item())
             m.append(self.g.settings_menu_item())
+            m.append(self.g.model_menu_item())
             m.append(self.g.continue_menu_item())
             m.append(self.g.update_menu_item())
             m.append(self.g.about_menu_item())
@@ -3006,6 +3116,7 @@ def run_gui() -> int:
             row.pack_start(tbox, False, False, 0)
             btn("accounts", "Personal / Office settings…",
                 lambda *_: self.then(self.g.accounts_dialog))
+            btn("model", "Claude model for this account…", self.show_model_menu)
             btn("chat", "Continue a Claude Code chat with this account…",
                 lambda *_: self.then(self.g.continue_dialog))
             self.theme_btn = btn("theme", "Theme", lambda *_: self.g.cycle_theme())
@@ -3045,6 +3156,13 @@ def run_gui() -> int:
             self.theme_btn.set_tooltip_text(
                 f"Theme: {self.g.theme.describe()} — click to change")
             self.win.queue_draw()
+
+        def show_model_menu(self, button, *_):
+            m = self.g.model_menu()
+            m.attach_to_widget(button, None)
+            self._model_menu = m                 # keep it alive while it's open
+            m.popup_at_widget(button, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST,
+                              Gtk.get_current_event())
 
         def then(self, fn):
             """Close the popup, then open another window/dialog."""
@@ -3503,6 +3621,25 @@ def run_gui() -> int:
                 g.attach(w["browser"], 1, r, 2, 1)
                 r += 1
 
+                # Claude Code model used in this mode (terminal + VS Code)
+                w["model"] = Gtk.ComboBoxText()
+                for val, name, desc in models.CHOICES:
+                    w["model"].append(val, name if not val else f"{name} — {desc}")
+                w["model"].append("__custom__", "Other model name…")
+                w["model"].set_tooltip_text("The model new Claude Code chats use in this mode, in the "
+                                            "terminal and in VS Code. Applied when you switch to it.")
+                w["model"].connect("changed", self.on_model, mode)
+                w["model_custom"] = Gtk.Entry(placeholder_text="e.g. claude-opus-5-5")
+                w["model_custom"].set_no_show_all(True)
+                w["model_custom"].connect("activate", self.on_model_custom, mode)
+                w["model_custom"].connect("focus-out-event",
+                                          lambda e, _ev, m=mode: self.on_model_custom(e, m) or False)
+                g.attach(lab("Claude model"), 0, r, 1, 1)
+                g.attach(w["model"], 1, r, 2, 1)
+                r += 1
+                g.attach(w["model_custom"], 1, r, 2, 1)
+                r += 1
+
                 cap = Gtk.Button(label="Use my current desktop look")
                 cap.set_tooltip_text("Save the wallpaper and accent colour you have right now "
                                      "for this mode")
@@ -3518,8 +3655,8 @@ def run_gui() -> int:
                 "account…</i>, type <tt>/login</tt> in the terminal, sign in with your company email "
                 "and press <i>Save current login here</i> under Office.\n"
                 "<b>Switch</b> with the toggle in the actions bar (right-click the top-bar icon), on "
-                "the meter, or in the meter's right-click menu: Claude Code (terminal + VS Code), "
-                "the wallpaper, accent colour and badge all change together.\n"
+                "the meter, or in the meter's right-click menu: Claude Code (terminal + VS Code) "
+                "and its model, the wallpaper, accent colour and badge all change together.\n"
                 "<small>Changes here are saved immediately. Browsers can't be switched by an app — "
                 "the chosen profile is used for the gadget's claude.ai links.</small>")
             box.pack_start(help_, False, False, 0)
@@ -3569,6 +3706,11 @@ def run_gui() -> int:
                 w["browser"].set_active_id(m.get("browser") or "")
                 if w["browser"].get_active_id() is None:
                     w["browser"].set_active_id("")
+                want = (m.get("model") or "").strip()
+                known = any(want == v for v, _n, _d in models.CHOICES)
+                w["model"].set_active_id(want if known else "__custom__")
+                w["model_custom"].set_text("" if known else want)
+                w["model_custom"].set_visible(not known)
                 self._update_title(mode, cfg)
             self._loading = False
 
@@ -3587,6 +3729,13 @@ def run_gui() -> int:
             self._update_title(mode, cfg)
             if mode == CURRENT_MODE and key in ("wallpaper", "wallpaper_dark", "accent"):
                 look.apply(mode_cfg(cfg, mode))           # see it right away
+            if mode == CURRENT_MODE and key == "model":
+                try:
+                    if models.apply(value):
+                        send_notification("Claude model changed",
+                                          f"New Claude Code chats use {models.label(value)}.", "low")
+                except models.ModelError as e:
+                    send_notification("Couldn't change the Claude model", str(e), "normal")
             self.g.sync_mode_menus()
             self.g.update_ui()
 
@@ -3610,6 +3759,27 @@ def run_gui() -> int:
 
         def on_combo(self, combo, mode, key):
             self._changed(mode, key, combo.get_active_id() or "")
+
+        def on_model(self, combo, mode):
+            val = combo.get_active_id() or ""
+            custom = self.w[mode]["model_custom"]
+            custom.set_visible(val == "__custom__")
+            if val == "__custom__":
+                if not self._loading:
+                    custom.grab_focus()
+                return
+            self._changed(mode, "model", val)
+
+        def on_model_custom(self, entry, mode):
+            val = entry.get_text().strip()
+            if self._loading or not val:
+                return
+            if not models.valid(val):
+                entry.get_style_context().add_class("error")
+                return
+            entry.get_style_context().remove_class("error")
+            if val != (mode_cfg(load_config(), mode).get("model") or ""):
+                self._changed(mode, "model", val)
 
         def on_capture(self, _b, mode):
             cur = look.capture()
@@ -3737,6 +3907,9 @@ def main(argv=None) -> int:
     p.add_argument("--mode", nargs="?", const="status", choices=["personal", "office", "status"],
                    help="switch Claude Code (terminal + VS Code) to your personal/office account; "
                         "no value = show the current mode")
+    p.add_argument("--model", nargs="?", const="status", metavar="NAME",
+                   help="set the Claude Code model for the active mode: default, opus, sonnet, haiku, "
+                        "fable, opusplan or a full model name; no value = show the models")
     p.add_argument("--check-update", action="store_true", help="check GitHub for a newer version")
     p.add_argument("--update", action="store_true", help="download and install the latest version")
     p.add_argument("--logout", choices=list(accounts.MODES), metavar="personal|office",
@@ -3754,6 +3927,8 @@ def main(argv=None) -> int:
         return cli_update(install=a.update)
     if a.logout:
         return cli_logout(a.logout)
+    if a.model:
+        return cli_model(a.model)
     if a.mode or a.save_account:
         return cli_mode(a.mode, a.save_account)
     if a.diagnose:

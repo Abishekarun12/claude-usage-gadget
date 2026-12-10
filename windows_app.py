@@ -23,6 +23,7 @@ from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 from PySide6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
 
 import accounts  # noqa: E402
+import models  # noqa: E402
 import claude_usage_gadget as core  # noqa: E402
 import desktop_gadget as art  # noqa: E402
 import sessions  # noqa: E402
@@ -363,6 +364,16 @@ class AccountsDialog(QtWidgets.QDialog):
                 w["browser"].addItem(prof["label"], prof["id"])
             w["browser"].currentIndexChanged.connect(
                 lambda _i, m=mode: self.changed(m, "browser", self.w[m]["browser"].currentData()))
+            w["model"] = QtWidgets.QComboBox()
+            for val, name, desc in models.CHOICES:
+                w["model"].addItem(name if not val else f"{name} — {desc}", val)
+            w["model"].addItem("Other model name…", "__custom__")
+            w["model"].setToolTip("The model new Claude Code chats use in this mode, in the terminal "
+                                  "and in VS Code. Applied when you switch to it.")
+            w["model"].currentIndexChanged.connect(lambda _i, m=mode: self.on_model(m))
+            w["model_custom"] = QtWidgets.QLineEdit()
+            w["model_custom"].setPlaceholderText("e.g. claude-opus-5-5")
+            w["model_custom"].editingFinished.connect(lambda m=mode: self.on_model_custom(m))
             cap = QtWidgets.QPushButton("Use my current wallpaper")
             cap.clicked.connect(lambda _=False, m=mode: self.capture(m))
             g.addWidget(w["title"], 0, 0, 1, 4)
@@ -388,6 +399,11 @@ class AccountsDialog(QtWidgets.QDialog):
             g.addWidget(QtWidgets.QLabel("Browser"), r, 0)
             g.addWidget(w["browser"], r, 1, 1, 3)
             r += 1
+            g.addWidget(QtWidgets.QLabel("Claude model"), r, 0)
+            g.addWidget(w["model"], r, 1, 1, 3)
+            r += 1
+            g.addWidget(w["model_custom"], r, 1, 1, 3)
+            r += 1
             g.addWidget(cap, r, 1, 1, 3)
             cols.addWidget(box)
         help_ = QtWidgets.QLabel(
@@ -395,7 +411,7 @@ class AccountsDialog(QtWidgets.QDialog):
             "login here</i> under Personal. Then press <i>Log in with another account…</i>, type "
             "<tt>/login</tt> in the terminal, sign in with your company email and press <i>Save "
             "current login here</i> under Office.<br><b>Switch</b> with <i>Office mode</i> in the tray "
-            "menu or the toggle on the meter: Claude Code (terminal + VS Code), the wallpaper and the "
+            "menu or the toggle on the meter: Claude Code (terminal + VS Code) and its model, the wallpaper and the "
             "badge change together.")
         help_.setWordWrap(True)
         v.addWidget(help_)
@@ -445,6 +461,11 @@ class AccountsDialog(QtWidgets.QDialog):
             w["wall"].setToolTip(path)
             i = w["browser"].findData(m.get("browser") or "")
             w["browser"].setCurrentIndex(max(0, i))
+            want = (m.get("model") or "").strip()
+            i = w["model"].findData(want)
+            w["model"].setCurrentIndex(i if i >= 0 else w["model"].findData("__custom__"))
+            w["model_custom"].setText("" if i >= 0 else want)
+            w["model_custom"].setVisible(i < 0)
         self._loading = False
 
     def refresh_status(self):
@@ -474,8 +495,35 @@ class AccountsDialog(QtWidgets.QDialog):
         self.app.mon.cfg = cfg
         if mode == core.CURRENT_MODE and key == "wallpaper":
             core.look.apply(core.mode_cfg(cfg, mode))
+        if mode == core.CURRENT_MODE and key == "model":
+            try:
+                if models.apply(value):
+                    self.app.notify_now("Claude model changed",
+                                        f"New Claude Code chats use {models.label(value)}.")
+            except models.ModelError as e:
+                self.app.notify_now("Couldn't change the Claude model", str(e))
         self.load()
         self.app.update_ui()
+
+    def on_model(self, mode):
+        w = self.w[mode]
+        val = w["model"].currentData()
+        w["model_custom"].setVisible(val == "__custom__")
+        if val == "__custom__":
+            if not self._loading:
+                w["model_custom"].setFocus()
+            return
+        self.changed(mode, "model", val or "")
+
+    def on_model_custom(self, mode):
+        e = self.w[mode]["model_custom"]
+        val = e.text().strip()
+        if self._loading or not val:
+            return
+        ok = models.valid(val)
+        e.setStyleSheet("" if ok else "border: 1px solid #d4372a;")
+        if ok and val != (core.mode_cfg(core.load_config(), mode).get("model") or ""):
+            self.changed(mode, "model", val)
 
     def pick_color(self, mode):
         c = QtWidgets.QColorDialog.getColor(QtGui.QColor(core.mode_color(mode)), self,
@@ -805,6 +853,17 @@ class TrayApp(QtCore.QObject):
             f"(off = {core.mode_icon('personal', cfg)} {core.mode_name('personal', cfg)})",
             self.toggle_mode, None, checkable=True, checked=core.CURRENT_MODE == "office")
         act("Personal / Office settings…", self.show_accounts, "accounts")
+        mdl = m.addMenu(line_icon("model"), core.model_summary())
+        cur = models.current() or "default"
+        group = QtGui.QActionGroup(mdl)
+        for val, name, desc in models.CHOICES:
+            if val:
+                group.addAction(act(f"{name} — {desc}", lambda v=val: self.pick_model(v), parent=mdl,
+                                    checkable=True, checked=val == cur))
+        if cur not in [v for v, _n, _d in models.CHOICES]:
+            act(cur, None, parent=mdl, checkable=True, checked=True)
+        mdl.addSeparator()
+        act("Model per account / other name…", self.show_accounts, parent=mdl)
         act("Continue a Claude Code chat…", self.show_continue, "chat")
         m.addSeparator()
         th = m.addMenu(line_icon("theme"), "Theme")
@@ -945,7 +1004,7 @@ class TrayApp(QtCore.QObject):
             return
         self.mon.cfg = core.load_config()
         self.mon.switch_mode(mode)
-        changed = core.look.apply(core.mode_cfg(self.mon.cfg, mode))
+        changed = core.apply_mode_extras(mode, self.mon.cfg)
         self.update_ui()
         self.refresh()
         if res["changed"] or changed:
@@ -957,6 +1016,18 @@ class TrayApp(QtCore.QObject):
             self._last_switch = (time.time(), mode, prev)
             QtCore.QTimer.singleShot(2500, lambda: self.handle_vscode(mode))
             QtCore.QTimer.singleShot(5000, lambda: self.offer_continue(mode))
+
+    def pick_model(self, value):
+        try:
+            changed = core.set_active_model(value)
+        except models.ModelError as e:
+            self.notify_now("Couldn't change the Claude model", str(e))
+            return
+        if changed:
+            where = f" for {core.mode_name(core.CURRENT_MODE)}" if core.CURRENT_MODE else ""
+            self.notify_now("Claude model changed",
+                            f"New Claude Code chats{where} use {models.label(value)} (terminal and VS "
+                            "Code). Open chats keep their model until you start a new one or type /model.")
 
     def check_mode_change(self):
         m = core.detect_mode()
