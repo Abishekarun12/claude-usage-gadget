@@ -5,6 +5,10 @@ The release workflow uses the section for each version as its GitHub release not
 
 ## [2.1.0] - 2026-12-24
 
+New: answer Claude from a popup
+Approve, always allow or reject what Claude Code wants to do, answer its questions, or open VS Code to review.
+Status light on the icon and meter: working, needs you, finished or stuck.
+
 ### Added
 - **Answer Claude from a popup.** When Claude Code (terminal, VS Code or the desktop app) needs your OK, a popup shows exactly what it wants to do: the command, or the file change as before/after. Buttons: **Approve**, **Always allow** (when Claude Code offers it, with the exact rule shown), **Reject** (with an optional note telling Claude why), **Open in VS Code** to review first, and **Answer in Claude Code**.
 - **Claude's questions as a popup**: pick the answers (single or multiple choice, or type your own) and send them straight back to Claude.

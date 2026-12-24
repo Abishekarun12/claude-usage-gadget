@@ -181,6 +181,16 @@ jobs:
             dist/ClaudeUsageGadget-mac.dmg
             dist/SHA256SUMS
 
+      - name: Refresh the notes of an existing release
+        if: steps.rel.outputs.release != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${{ steps.rel.outputs.version }}"
+          if gh release view "v$V" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "v$V" -R "$GITHUB_REPOSITORY" --notes-file notes.md
+          fi
+
       - name: Put the installers in the repo (installers/linux, installers/windows)
         run: |
           git pull -q --rebase origin main

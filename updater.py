@@ -137,7 +137,14 @@ def skip(version: str) -> None:
 
 
 def short_notes(notes: str, limit: int = 220) -> str:
-    lines = [ln.strip("-*# ").strip() for ln in notes.splitlines() if ln.strip()]
+    """The first lines of the release notes, as plain text for a notification."""
+    import re
+    lines = []
+    for ln in notes.splitlines():
+        ln = re.sub(r"\*\*|__|`|\[([^\]]*)\]\([^)]*\)", lambda m: m.group(1) or "", ln.strip())
+        ln = ln.strip("-*# ").strip()
+        if ln and ln.lower() not in ("added", "changed", "fixed", "removed", "---"):
+            lines.append(ln)
     text = " · ".join(ln for ln in lines if ln)[:limit]
     return text + ("…" if len(text) == limit else "")
 
