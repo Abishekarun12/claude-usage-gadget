@@ -3,6 +3,18 @@
 All notable changes to Claude Usage Gadget. Versions follow [semantic versioning](https://semver.org/).
 The release workflow uses the section for each version as its GitHub release notes.
 
+## [2.1.0] - 2026-12-24
+
+### Added
+- **Answer Claude from a popup.** When Claude Code (terminal, VS Code or the desktop app) needs your OK, a popup shows exactly what it wants to do: the command, or the file change as before/after. Buttons: **Approve**, **Always allow** (when Claude Code offers it, with the exact rule shown), **Reject** (with an optional note telling Claude why), **Open in VS Code** to review first, and **Answer in Claude Code**.
+- **Claude's questions as a popup**: pick the answers (single or multiple choice, or type your own) and send them straight back to Claude.
+- **Status light**: the top-bar / tray icon and the meter show whether Claude is **working**, **needs you**, has **finished** or is **stuck** (an error such as a rate limit, no progress for 5 minutes, or waiting for you for 5 minutes). Click it for every session; click a session to open it in VS Code.
+- Notifications when a longer task finishes or Claude gets stuck.
+- After updating, the gadget asks once whether to turn this on. It adds hooks to Claude Code's `~/.claude/settings.json` and keeps your own settings and hooks. If nobody answers a popup within a minute, Claude Code asks you as usual. Turn it off any time from the menu (or `--claude-live off`).
+
+### Changed
+- Uninstalling takes the gadget's hooks out of Claude Code's settings.
+
 ## [2.0.0] - 2026-12-10
 
 ### Added

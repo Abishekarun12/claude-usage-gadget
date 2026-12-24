@@ -1,4 +1,5 @@
-# Publishes a GitHub release when you push a version tag, e.g.:  git tag v2.1.0 && git push origin v2.1.0
+# Publishes a GitHub release when main carries a VERSION that has no release yet (or when
+# you push a version tag, e.g.  git tag v2.1.0 && git push origin v2.1.0).
 # The release gets (what the in-app updaters download):
 #   claude-usage-gadget.zip          Linux (GNOME / Ubuntu)
 #   ClaudeUsageGadget-Setup.exe      Windows installer
@@ -60,7 +61,7 @@ jobs:
       - name: Build the Linux zip
         run: |
           mkdir -p dist/claude-usage-gadget
-          cp -r claude_usage_gadget.py desktop_gadget.py accounts.py look.py look_win.py look_mac.py paths.py models.py \
+          cp -r claude_usage_gadget.py desktop_gadget.py accounts.py look.py look_win.py look_mac.py paths.py models.py bridge.py live.py hooks_setup.py hookclient.py \
                 sessions.py updater.py install.sh uninstall.sh README.md LICENSE CHANGELOG.md \
                 gnome-extension dist/claude-usage-gadget/
           chmod +x dist/claude-usage-gadget/*.sh dist/claude-usage-gadget/claude_usage_gadget.py
@@ -124,6 +125,23 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Should this build be released?
+        id: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="$(sed -n 's/^VERSION = "\(.*\)"/\1/p' claude_usage_gadget.py | head -1)"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "v$V" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v$V is already released: only the installers/ folders are updated"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          elif [ ! -f dist/ClaudeUsageGadget-mac.dmg ]; then
+            echo "::warning::v$V isn't released yet, but the Mac build is missing; it will be released on the next build"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "New version v$V: publishing the release (installed apps will offer the update)"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Checksums
         run: |
           cd dist
@@ -132,7 +150,7 @@ jobs:
           cat SHA256SUMS
       - name: Release notes from CHANGELOG.md
         run: |
-          V="${GITHUB_REF_NAME#v}"
+          V="${{ steps.rel.outputs.version }}"
           awk -v v="$V" '
             $0 ~ "^## \\[" v "\\]" {on=1; next}
             on && /^## \[/ {exit}
@@ -148,10 +166,13 @@ jobs:
           name: all-files
           path: dist/*
       - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: steps.rel.outputs.release == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          name: "Claude Usage Gadget ${{ github.ref_name }}"
+          tag_name: v${{ steps.rel.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          make_latest: "true"
+          name: "Claude Usage Gadget v${{ steps.rel.outputs.version }}"
           body_path: notes.md
           files: |
             dist/claude-usage-gadget.zip

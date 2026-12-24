@@ -25,10 +25,13 @@ OY = 130  # vertical offset of the illustration (room above for smoke)
 # visible region of the design space for each layout: (x0, y0, width, height)
 #   full    = gauge + tank + chimney + pipes
 #   compact = only the gauge ("meter") and the three read-out lines
+STRIP = 64  # room at the bottom for the "Claude: working / finished / stuck" chip
 LAYOUTS = {
-    "full": (0, 0, BASE_W, BASE_H),
-    "compact": (100, 18, 600, 812),
+    "full": (0, 0, BASE_W, BASE_H + STRIP),
+    "compact": (100, 18, 600, 812 + STRIP),
 }
+LIVE_COLORS = {"working": "#3584e4", "waiting": "#ff7800", "stuck": "#e01b24",
+               "finished": "#2ec27e", "idle": "#9a9996"}
 
 
 def art_size(layout: str) -> tuple[int, int]:
@@ -259,6 +262,7 @@ class GadgetArt:
             self._draw_gauge(cr, data)
             cr.restore()
 
+        self._draw_live(cr, x0, y0, W, H, data.get("claude"))
         footer = data.get("footer_short" if compact else "footer")
         if footer and background:
             text(cr, footer, x0 + W - 36, y0 + H - 18, 18, INK_SOFT, bold=False,
@@ -266,6 +270,47 @@ class GadgetArt:
         cr.restore()
 
     # ------------------------------------------------------------------ parts
+    def _draw_live(self, cr, x0, y0, W, H, info):
+        """Pill at the bottom: what Claude Code is doing (working / needs you / stuck…)."""
+        self.live_rect = None
+        if not info or not info.get("state"):
+            return
+        state = info["state"]
+        label = (info.get("text") or state.title())[:42]
+        col = LIVE_COLORS.get(state, LIVE_COLORS["idle"])
+        cr.select_font_face("DejaVu Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(21)
+        tw = cr.text_extents(label).x_advance
+        bh = 40
+        bw = min(W - 40, tw + 70)
+        bx, by = x0 + (W - bw) / 2, y0 + H - STRIP - 20 + (STRIP - bh) / 2
+        rrect(cr, bx, by, bw, bh, bh / 2)
+        src(cr, FACE, 0.92)
+        cr.fill_preserve()
+        src(cr, col, 0.9)
+        cr.set_line_width(3)
+        cr.stroke()
+        # the dot pulses while Claude works or waits for you
+        pulse = 0.55 + 0.45 * math.sin(self.t * 5) if state in ("working", "waiting") else 1.0
+        src(cr, col, 0.25 * pulse)
+        cr.arc(bx + 26, by + bh / 2, 13, 0, 2 * math.pi)
+        cr.fill()
+        src(cr, col, pulse)
+        cr.arc(bx + 26, by + bh / 2, 8, 0, 2 * math.pi)
+        cr.fill()
+        cr.save()
+        rrect(cr, bx, by, bw - 14, bh, bh / 2)
+        cr.clip()
+        text(cr, label, bx + 46, by + bh / 2 + 7, 21, INK, align="left")
+        cr.restore()
+        ax, ay = cr.user_to_device(bx, by)
+        ex, ey = cr.user_to_device(bx + bw, by + bh)
+        self.live_rect = (min(ax, ex), min(ay, ey), max(ax, ex), max(ay, ey))
+
+    def live_hit(self, x: float, y: float) -> bool:
+        r = getattr(self, "live_rect", None)
+        return bool(r and r[0] <= x <= r[2] and r[1] <= y <= r[3])
+
     def _draw_gauge(self, cr, data):
         pct = data.get("gauge_pct")
         cx, cy, R = 380, 300, 262

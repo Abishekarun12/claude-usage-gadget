@@ -29,7 +29,7 @@ rm -rf build dist
   --icon packaging/mac/app.icns \
   --osx-bundle-identifier io.github.claudeusagegadget \
   --target-arch arm64 \
-  --hidden-import look_mac --hidden-import paths \
+  --hidden-import look_mac --hidden-import paths --hidden-import hookclient --hidden-import hooks_setup \
   --exclude-module gi --exclude-module look --exclude-module look_win --exclude-module tkinter \
   windows_app.py
 

@@ -51,12 +51,14 @@ elif sys.platform == "darwin":
 else:
     import look  # noqa: E402  per-mode wallpaper + accent colour (GNOME)
 import models  # noqa: E402  Claude Code model per mode
+import bridge  # noqa: E402  Claude Code status / popups
+import live  # noqa: E402
 import sessions  # noqa: E402  continue Claude Code chats across accounts
 import updater  # noqa: E402  updates from GitHub Releases
 
 APP_ID = "claude-usage-gadget"
 APP_NAME = "Claude Usage"
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 DEVELOPER = "Abishek Arunachalam"
 COPYRIGHT = f"© 2026 {DEVELOPER}"
 DEVELOPER_URL = "https://abishek-portfolio.vercel.app"
@@ -162,6 +164,7 @@ DEFAULT_CONFIG = {
     "offer_continue_on_switch": True,
     # check GitHub once a day for a new version and offer to install it
     "check_updates": True,
+    "claude_live": dict(live.DEFAULTS),
     # colours: "system" (follow Ubuntu's light/dark style) | "light" | "dark"
     "theme": "system",
     # which limit the panel label/icon shows: "highest" | "five_hour" | "seven_day"
@@ -1198,11 +1201,18 @@ def send_notification(title: str, body: str, urgency: str = "normal",
 # Tray icons (generated SVG ring gauges)
 # --------------------------------------------------------------------------- #
 
-def make_icon(pct: float | None, level: str) -> str:
-    """Create (or reuse) a ring-gauge SVG icon and return its path."""
+LIVE_DOT = None   # Claude Code status shown as a dot on the top-bar icon (set by the app)
+LIVE_INFO = None  # {"state", "text"} for the meter's status chip (set by the app)
+
+
+def make_icon(pct: float | None, level: str, dot: str | None = "") -> str:
+    """Create (or reuse) a ring-gauge SVG icon and return its path. `dot` adds a small
+    status dot (working / waiting / stuck / finished); "" = the current LIVE_DOT."""
     ICON_DIR.mkdir(parents=True, exist_ok=True)
+    if dot == "":
+        dot = LIVE_DOT
     step = None if pct is None else int(min(100, max(0, round(pct / 5) * 5)))
-    name = f"cug-{level}-{'na' if step is None else step}"
+    name = f"cug-{level}-{'na' if step is None else step}" + (f"-{dot}" if dot else "")
     path = ICON_DIR / f"{name}.svg"
     if path.exists():
         return str(path)
@@ -1221,6 +1231,9 @@ def make_icon(pct: float | None, level: str) -> str:
 </svg>"""
     if center:  # replace centre dot with the symbol
         svg = svg.replace(f'<circle cx="12" cy="12" r="3" fill="{color}"/>', "")
+    if dot in bridge.COLORS and dot != "idle":
+        svg = svg.replace("</svg>", f'  <circle cx="19" cy="19" r="4.6" fill="{bridge.COLORS[dot]}" '
+                                    'stroke="#ffffff" stroke-width="1.4"/>\n</svg>')
     path.write_text(svg)
     return str(path)
 
@@ -1531,6 +1544,32 @@ def cli_logout(mode: str) -> int:
     return 0
 
 
+def cli_claude_live(what: str) -> int:
+    import hooks_setup
+    cfg = load_config()
+    if what in ("on", "off"):
+        cfg.setdefault("claude_live", {})["enabled"] = what == "on"
+        save_config(cfg)
+        err = live.sync_hooks(cfg)
+        if err:
+            print(f"Error: {err}", file=sys.stderr)
+            return 1
+        print("Claude Code popups and status: " + ("on (hooks added to " if what == "on" else "off (hooks removed from ")
+              + f"{models.settings_file()}). Restart open Claude Code sessions to pick it up.")
+        _poke_gadget("mode-sync")
+        return 0
+    st = live.settings(cfg)
+    print(f"Popups and status: {'on' if st['enabled'] else 'off' if st['enabled'] is False else 'not set up yet'}")
+    print(f"Hooks in {models.settings_file()}: {'yes' if hooks_setup.installed() else 'no'}")
+    print(f"Popup waits {st['timeout']} s, then Claude Code asks itself; 'stuck' after {st['stuck_minutes']} min")
+    try:
+        info = json.loads(bridge.bridge_file().read_text())
+        print(f"Gadget listening: yes (127.0.0.1:{info['port']})")
+    except (OSError, ValueError, KeyError):
+        print("Gadget listening: no (start the gadget)")
+    return 0
+
+
 def cli_model(value: str) -> int:
     global CURRENT_MODE
     CURRENT_MODE = detect_mode()
@@ -1778,6 +1817,7 @@ def gadget_data(mon: "Monitor") -> dict:
         "footer_short": footer[0] if mon.last_ok else "",
         "mode": ({"text": mode_name(CURRENT_MODE, mon.cfg).upper(),
                   "color": mode_color(CURRENT_MODE, mon.cfg)} if CURRENT_MODE else None),
+        "claude": LIVE_INFO,
         "toggle": {"office": CURRENT_MODE == "office", "pcolor": mode_color("personal", mon.cfg),
                    "ocolor": mode_color("office", mon.cfg)},
     }
@@ -1860,6 +1900,11 @@ def run_gui() -> int:
             self.header = Gtk.MenuItem(label="Claude usage — checking…")
             self.header.set_sensitive(False)
             self.menu.append(self.header)
+            self.live_item = Gtk.MenuItem(label="⚪ Claude Code: no activity")
+            self.live_item.set_submenu(Gtk.Menu())
+            self.live_item.connect("select", lambda w: (w.set_label(self.live_label()),
+                                                        w.set_submenu(self.live_menu())))
+            self.menu.append(self.live_item)
             self.limit_items: list = []
             self.sep1 = Gtk.SeparatorMenuItem()
             self.menu.append(self.sep1)
@@ -1951,6 +1996,155 @@ def run_gui() -> int:
             GLib.timeout_add_seconds(60, lambda: self.check_updates() and False)
             GLib.timeout_add_seconds(6 * 3600, lambda: self.check_updates())
             updater.cleanup_old()
+            self.start_live()
+
+        # ------------------------------------------------ Claude live: status + popups
+        def start_live(self):
+            self.live_windows = {}
+            self.live_shown = None
+
+            def notify(t, b, u, actions):
+                if actions:
+                    notify_with_action(t, b, actions[0][0][:1].upper() + actions[0][0][1:], actions[0][1], u)
+                else:
+                    send_notification(t, b, u)
+            self.live = live.Live(mon.cfg, lambda fn: GLib.idle_add(lambda: fn() and False),
+                                  self.show_request, self.close_request, self.on_live_changed, notify)
+            try:
+                self.live.start()
+            except OSError as e:
+                log(f"Claude live: bridge not started: {e}")
+            err = live.sync_hooks(mon.cfg)
+            if err:
+                log(f"Claude live: hooks not updated: {err}")
+            import atexit
+            atexit.register(self.live.stop)
+            GLib.timeout_add_seconds(15, lambda: self.live.tick() or True)
+            if live.settings(mon.cfg)["enabled"] is None:
+                GLib.timeout_add_seconds(8, lambda: self.offer_live() or False)
+            self.on_live_changed()
+
+        def show_request(self, p):
+            win = (QuestionWindow if p.kind == "question" else ApprovalWindow)(self, p)
+            self.live_windows[p.id] = win
+            win.show_up()
+
+        def close_request(self, p):
+            win = self.live_windows.pop(p.id, None)
+            if win:
+                win.closed_elsewhere()
+
+        def on_live_changed(self):
+            global LIVE_DOT, LIVE_INFO
+            on = bool(live.settings(mon.cfg)["enabled"])
+            state, text_, n = self.live.tracker.overall()
+            LIVE_DOT = state if on and state != "idle" else None
+            LIVE_INFO = {"state": state, "text": text_ if n else "Claude Code: no activity"} if on else None
+            shown = (LIVE_DOT, LIVE_INFO and LIVE_INFO["text"])
+            if hasattr(self, "live_item"):
+                self.live_item.set_label(self.live_label())
+            if shown != self.live_shown:
+                self.live_shown = shown
+                self.update_ui()
+                if self.desk:
+                    self.desk.update_input_shape()
+
+        def sync_from_cli(self):
+            """The command line changed something: account, model or the live setting."""
+            self.check_mode_change()
+            cl = load_config().get("claude_live") or {}
+            if cl != (mon.cfg.get("claude_live") or {}):
+                mon.cfg["claude_live"] = dict(cl)
+                self.live.reconfigure(mon.cfg)
+                self.live_shown = None
+                self.on_live_changed()
+
+        def live_label(self) -> str:
+            if not live.settings(mon.cfg)["enabled"]:
+                return "Claude Code status & popups: off"
+            state, text_, n = self.live.tracker.overall()
+            dot = {"working": "🔵", "waiting": "🟠", "stuck": "🔴", "finished": "🟢"}.get(state, "⚪")
+            return f"{dot} Claude: {text_}" if n else "⚪ Claude Code: no activity"
+
+        def live_menu(self) -> "Gtk.Menu":
+            menu = Gtk.Menu()
+            on = bool(live.settings(mon.cfg)["enabled"])
+            if on:
+                snap = self.live.tracker.snapshot()
+                if not snap:
+                    it = Gtk.MenuItem(label="No Claude Code sessions right now")
+                    it.set_sensitive(False)
+                    menu.append(it)
+                dots = {"working": "🔵", "waiting": "🟠", "stuck": "🔴", "finished": "🟢", "idle": "⚪"}
+                for s in snap[:12]:
+                    it = Gtk.MenuItem(label=f"{dots[s['state']]} {bridge.LABELS[s['state']]} · "
+                                            f"{s['project']} — {s['detail']}"[:110])
+                    it.set_tooltip_text(f"{s['cwd']}\nClick to open it in VS Code")
+                    it.connect("activate", lambda *_, c=s["cwd"]: live.open_in_vscode(c))
+                    menu.append(it)
+                pend = [w for w in self.live_windows.values()]
+                for w in pend:
+                    it = Gtk.MenuItem(label=f"▶ Show: {w.v['title']} ({w.v['project']})"[:100])
+                    it.connect("activate", lambda *_, w=w: w.present())
+                    menu.append(it)
+                menu.append(Gtk.SeparatorMenuItem())
+            tog = Gtk.CheckMenuItem(label="Popups for Claude's questions and approvals, status light")
+            tog.set_active(on)
+            tog.connect("toggled", lambda w: self.set_live(w.get_active()))
+            menu.append(tog)
+            menu.show_all()
+            return menu
+
+        def live_menu_item(self):
+            it = Gtk.MenuItem(label=self.live_label())
+            it.set_submenu(self.live_menu())
+            it.connect("select", lambda w: (w.set_label(self.live_label()),
+                                            w.set_submenu(self.live_menu())))
+            it.show()
+            return it
+
+        def set_live(self, on: bool):
+            cfg = load_config()
+            cl = cfg.setdefault("claude_live", {})
+            if bool(cl.get("enabled")) == on and cl.get("enabled") is not None:
+                return
+            cl["enabled"] = on
+            save_config(cfg)
+            mon.cfg["claude_live"] = dict(cl)
+            self.live.reconfigure(mon.cfg)
+            err = live.sync_hooks(mon.cfg)
+            if err:
+                send_notification("Couldn't change Claude Code's settings", err, "normal")
+            elif on:
+                send_notification("Claude Code popups are on",
+                                  "Questions and approvals from Claude Code now pop up here, and the "
+                                  "top-bar icon and meter show working / needs you / finished / stuck. "
+                                  "It starts with your next Claude Code session (restart open ones).",
+                                  "normal")
+            else:
+                send_notification("Claude Code popups are off", "Claude Code asks in the terminal / "
+                                  "VS Code again. Turn it back on from the menu any time.", "low")
+            self.live_shown = None
+            self.on_live_changed()
+
+        def offer_live(self):
+            d = Gtk.MessageDialog(message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.NONE,
+                                  text=f"New in {APP_NAME} {VERSION}: answer Claude from a popup")
+            d.format_secondary_markup(
+                "When Claude Code (terminal or VS Code) needs your OK or asks a question, a popup shows "
+                "what it wants to do with <b>Approve</b>, <b>Always allow</b>, <b>Reject</b> and "
+                "<b>Open in VS Code</b>. The top-bar icon and the meter show whether Claude is "
+                "<b>working</b>, <b>needs you</b>, has <b>finished</b> or is <b>stuck</b>.\n\n"
+                "This adds hooks to Claude Code's settings (<tt>~/.claude/settings.json</tt>); your own "
+                "settings are kept. If you don't answer a popup within a minute, Claude Code asks you "
+                "as usual. You can turn it off from the menu.")
+            d.add_button("Not now", Gtk.ResponseType.NO)
+            d.add_button("Turn on", Gtk.ResponseType.YES)
+            d.set_default_response(Gtk.ResponseType.YES)
+            d.set_keep_above(True)
+            r = d.run()
+            d.destroy()
+            self.set_live(r == Gtk.ResponseType.YES)
 
         def set_widget(self, on: bool, save: bool = True):
             if on:
@@ -2435,7 +2629,9 @@ def run_gui() -> int:
                 "mode-personal": lambda: self.set_mode("personal"),
                 "mode-office": lambda: self.set_mode("office"),
                 "mode-toggle": self.toggle_mode,
-                "mode-sync": self.check_mode_change,
+                "mode-sync": self.sync_from_cli,
+                "live-on": lambda: self.set_live(True),
+                "live-off": lambda: self.set_live(False),
                 "accounts": self.accounts_dialog,
                 "continue": self.continue_dialog,
                 "about": self.about,
@@ -2880,6 +3076,7 @@ def run_gui() -> int:
             m.append(self.g.settings_menu_item())
             m.append(self.g.model_menu_item())
             m.append(self.g.continue_menu_item())
+            m.append(self.g.live_menu_item())
             m.append(self.g.update_menu_item())
             m.append(self.g.about_menu_item())
             m.append(self.g.theme_menu_item())
@@ -2955,6 +3152,12 @@ def run_gui() -> int:
             elif ev.type == Gdk.EventType.BUTTON_PRESS and ev.button == 1 \
                     and self.art.toggle_hit(ev.x, ev.y):
                 self.g.toggle_mode()             # click on the Personal ⇄ Office toggle
+            elif ev.type == Gdk.EventType.BUTTON_PRESS and ev.button == 1 \
+                    and self.art.live_hit(ev.x, ev.y):
+                m = self.g.live_menu()           # click on the Claude status chip
+                m.attach_to_widget(widget, None)
+                self._live_menu = m
+                m.popup_at_pointer(ev)
             elif ev.type == Gdk.EventType.BUTTON_PRESS and ev.button == 1:
                 if not self.wcfg().get("locked", False):
                     widget.begin_move_drag(ev.button, int(ev.x_root), int(ev.y_root), ev.time)
@@ -3390,6 +3593,233 @@ def run_gui() -> int:
             self.art.draw(cr, a.width, a.height, data, background=False, layout="full",
                           halo=False)
             return False
+
+    # ------------------------------------------------------------------ Claude live popups
+    def _esc(t) -> str:
+        return GLib.markup_escape_text(str(t or ""))
+
+    def _code_view(text_, tint=None, height=220):
+        tv = Gtk.TextView()
+        tv.set_editable(False)
+        tv.set_cursor_visible(False)
+        tv.set_monospace(True)
+        tv.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        tv.set_left_margin(8)
+        tv.set_right_margin(8)
+        tv.set_top_margin(6)
+        tv.set_bottom_margin(6)
+        tv.get_buffer().set_text(text_)
+        if tint:
+            css = Gtk.CssProvider()
+            css.load_from_data(f"textview text {{ background-color: {tint}; }}".encode())
+            tv.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        sc = Gtk.ScrolledWindow()
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sc.set_shadow_type(Gtk.ShadowType.IN)
+        sc.set_propagate_natural_height(True)
+        sc.set_max_content_height(height)
+        sc.set_min_content_height(min(height, 40))
+        sc.add(tv)
+        return sc
+
+    class LivePopup(Gtk.Window):
+        """Base for the approval and question popups: header, countdown, VS Code button."""
+
+        def __init__(self, gadget, p, view):
+            super().__init__(title=view["title"])
+            self.g, self.p, self.v = gadget, p, view
+            self.done = False
+            self.set_keep_above(True)
+            self.set_urgency_hint(True)
+            self.set_position(Gtk.WindowPosition.CENTER)
+            self.set_default_size(600, -1)
+            self.set_border_width(16)
+            try:
+                self.set_icon_from_file(make_icon(None, "grey", "waiting"))
+            except GLib.Error:
+                pass
+            self.connect("delete-event", self.on_close)
+            self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            self.add(self.box)
+            head = Gtk.Label(xalign=0)
+            head.set_line_wrap(True)
+            mode = f" · {mode_icon(CURRENT_MODE)} {mode_name(CURRENT_MODE)}" if CURRENT_MODE else ""
+            head.set_markup(f"<big><b>{_esc(view['title'])}</b></big>\n"
+                            f"<span alpha='70%'>📁 {_esc(view['project'])}{_esc(mode)} · "
+                            f"<tt>{_esc(view['cwd'])}</tt></span>")
+            self.box.pack_start(head, False, False, 0)
+            self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            self.box.pack_start(self.body, True, True, 0)
+            self.count = Gtk.Label(xalign=0)
+            self.count.get_style_context().add_class("dim-label")
+            self.box.pack_start(self.count, False, False, 0)
+            self.buttons = Gtk.Box(spacing=8)
+            self.box.pack_end(self.buttons, False, False, 0)
+            vs = Gtk.Button(label="Open in VS Code")
+            vs.set_tooltip_text("Review the project (and the file Claude wants to change) in VS Code")
+            vs.connect("clicked", lambda *_: live.open_in_vscode(view["cwd"], view.get("file", ""))
+                       or send_notification("VS Code not found", "Install VS Code and its `code` "
+                                            "command, or open the folder yourself.", "normal"))
+            self.buttons.pack_start(vs, False, False, 0)
+            later = Gtk.Button(label="Answer in Claude Code")
+            later.set_tooltip_text("Close this and answer in the terminal / VS Code instead")
+            later.connect("clicked", lambda *_: self.finish(None))
+            self.buttons.pack_start(later, False, False, 0)
+            GLib.timeout_add_seconds(1, self.tick)
+            self.tick()
+
+        def tick(self):
+            if self.done:
+                return False
+            left = int(self.p.remaining())
+            self.count.set_text(f"If you don't answer in {left // 60}:{left % 60:02d}, Claude Code "
+                                "asks in the terminal / VS Code instead.")
+            return left > 0
+
+        def on_close(self, *_):
+            self.finish(None)
+            return True
+
+        def finish(self, answer):
+            if self.done:
+                return
+            self.done = True
+            self.g.live.answer(self.p, answer)
+            self.g.live_windows.pop(self.p.id, None)
+            self.destroy()
+
+        def closed_elsewhere(self):
+            """Timed out, or answered in the terminal: just close."""
+            if not self.done:
+                self.done = True
+                self.g.live_windows.pop(self.p.id, None)
+                self.destroy()
+
+        def show_up(self):
+            self.show_all()
+            self.present()
+
+    class ApprovalWindow(LivePopup):
+        def __init__(self, gadget, p):
+            v = live.request_view(p)
+            super().__init__(gadget, p, v)
+            if v["summary"]:
+                lab = Gtk.Label(xalign=0)
+                lab.set_line_wrap(True)
+                lab.set_markup(f"<b>{_esc(v['tool'])}</b> · {_esc(v['summary'])}")
+                self.body.pack_start(lab, False, False, 0)
+            if v["old"] or v["new"]:
+                grid = Gtk.Grid(column_spacing=8, row_spacing=4, column_homogeneous=True)
+                for col, (name, txt, tint) in enumerate((("Before", v["old"], "rgba(224,27,36,0.10)"),
+                                                         ("After", v["new"], "rgba(46,194,126,0.13)"))):
+                    lab = Gtk.Label(label=name, xalign=0)
+                    lab.get_style_context().add_class("dim-label")
+                    grid.attach(lab, col, 0, 1, 1)
+                    grid.attach(_code_view(txt, tint, 240), col, 1, 1, 1)
+                self.body.pack_start(grid, True, True, 0)
+            elif v["code"]:
+                self.body.pack_start(_code_view(v["code"]), True, True, 0)
+            self.choice = None
+            if v["suggestions"]:
+                if len(v["suggestions"]) == 1:
+                    lab = Gtk.Label(xalign=0)
+                    lab.set_line_wrap(True)
+                    lab.set_markup(f"<small><b>Always allow</b> = {_esc(v['suggestions'][0][0])}, "
+                                   "so Claude Code won't ask about this again.</small>")
+                    self.body.pack_start(lab, False, False, 0)
+                else:
+                    self.choice = Gtk.ComboBoxText()
+                    for i, (txt, _s) in enumerate(v["suggestions"]):
+                        self.choice.append(str(i), txt)
+                    self.choice.set_active(0)
+                    row = Gtk.Box(spacing=8)
+                    row.pack_start(Gtk.Label(label="Always allow:"), False, False, 0)
+                    row.pack_start(self.choice, True, True, 0)
+                    self.body.pack_start(row, False, False, 0)
+            self.note = Gtk.Entry(placeholder_text="If you reject: tell Claude why or what to do instead (optional)")
+            self.body.pack_start(self.note, False, False, 0)
+            approve = Gtk.Button(label="Approve")
+            approve.get_style_context().add_class("suggested-action")
+            approve.connect("clicked", lambda *_: self.finish({"behavior": "allow"}))
+            reject = Gtk.Button(label="Reject")
+            reject.get_style_context().add_class("destructive-action")
+            reject.connect("clicked", lambda *_: self.finish(
+                {"behavior": "deny", "message": self.note.get_text().strip()}))
+            self.buttons.pack_end(approve, False, False, 0)
+            if v["suggestions"]:
+                always = Gtk.Button(label="Always allow")
+                always.set_tooltip_text(v["suggestions"][0][0])
+                always.connect("clicked", lambda *_: self.finish(
+                    {"behavior": "allow", "updatedPermissions": [
+                        v["suggestions"][int(self.choice.get_active_id()) if self.choice else 0][1]]}))
+                self.buttons.pack_end(always, False, False, 0)
+            self.buttons.pack_end(reject, False, False, 0)
+            self.note.connect("activate", lambda *_: reject.clicked())
+
+    class QuestionWindow(LivePopup):
+        def __init__(self, gadget, p):
+            v = live.request_view(p)
+            super().__init__(gadget, p, v)
+            self.qs = v["questions"]
+            self.picks: dict[int, list] = {}
+            self.others: dict[int, Gtk.Entry] = {}
+            for i, q in enumerate(self.qs):
+                frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                lab = Gtk.Label(xalign=0)
+                lab.set_line_wrap(True)
+                hdr = f"<span alpha='65%'>{_esc(q.get('header', ''))}</span>\n" if q.get("header") else ""
+                lab.set_markup(f"{hdr}<b>{_esc(q.get('question', ''))}</b>"
+                               + ("  <small>(pick any)</small>" if q.get("multiSelect") else ""))
+                frame.pack_start(lab, False, False, 0)
+                group = None
+                self.picks[i] = []
+                for opt in q.get("options") or []:
+                    label = str(opt.get("label", ""))
+                    if q.get("multiSelect"):
+                        b = Gtk.CheckButton(label=label)
+                    else:
+                        b = Gtk.RadioButton.new_with_label_from_widget(group, label)
+                        group = group or b
+                    b.connect("toggled", self.on_pick, i, label, bool(q.get("multiSelect")))
+                    frame.pack_start(b, False, False, 0)
+                    if opt.get("description"):
+                        d = Gtk.Label(xalign=0)
+                        d.set_line_wrap(True)
+                        d.set_margin_start(26)
+                        d.set_markup(f"<small><span alpha='70%'>{_esc(opt['description'])}</span></small>")
+                        frame.pack_start(d, False, False, 0)
+                if group and not q.get("multiSelect"):
+                    # radio groups always have one active: start with none picked
+                    ghost = Gtk.RadioButton.new_from_widget(group)
+                    ghost.set_no_show_all(True)
+                    ghost.set_active(True)
+                    self.picks[i] = []
+                other = Gtk.Entry(placeholder_text="Other answer (optional)")
+                other.connect("changed", lambda *_: self.update_send())
+                self.others[i] = other
+                frame.pack_start(other, False, False, 0)
+                self.body.pack_start(frame, False, False, 6)
+            self.send = Gtk.Button(label="Send answer" if len(self.qs) == 1 else "Send answers")
+            self.send.get_style_context().add_class("suggested-action")
+            self.send.connect("clicked", lambda *_: self.finish({"answers": live.answers_from(
+                self.qs, self.picks, {i: e.get_text() for i, e in self.others.items()})}))
+            self.buttons.pack_end(self.send, False, False, 0)
+            self.update_send()
+
+        def on_pick(self, button, i, label, multi):
+            cur = self.picks.setdefault(i, [])
+            if multi:
+                if button.get_active() and label not in cur:
+                    cur.append(label)
+                elif not button.get_active() and label in cur:
+                    cur.remove(label)
+            elif button.get_active():
+                self.picks[i] = [label]
+            self.update_send()
+
+        def update_send(self):
+            ok = all(self.picks.get(i) or self.others[i].get_text().strip() for i in range(len(self.qs)))
+            self.send.set_sensitive(ok)
 
     class ContinueDialog:
         """Recent Claude Code chats: continue one with the account that's active now."""
@@ -3896,6 +4326,13 @@ def run_gui() -> int:
 # --------------------------------------------------------------------------- #
 
 def main(argv=None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args[:1] == ["--hook"]:            # run by Claude Code (see hooks_setup.py)
+        import hookclient
+        try:
+            return hookclient.main(args[1:])
+        except Exception:  # noqa: BLE001  a hook must never break Claude Code
+            return 0
     osname = "Windows" if IS_WIN else "macOS" if IS_MAC else "Linux"
     p = argparse.ArgumentParser(prog=APP_ID, description=f"Claude Usage Gadget {VERSION} for "
                                 f"{osname} — developed by {DEVELOPER}")
@@ -3910,6 +4347,9 @@ def main(argv=None) -> int:
     p.add_argument("--model", nargs="?", const="status", metavar="NAME",
                    help="set the Claude Code model for the active mode: default, opus, sonnet, haiku, "
                         "fable, opusplan or a full model name; no value = show the models")
+    p.add_argument("--claude-live", choices=["on", "off", "status"], metavar="on|off|status",
+                   help="popups for Claude Code's questions and approvals + working/finished/stuck "
+                        "status (adds or removes hooks in ~/.claude/settings.json)")
     p.add_argument("--check-update", action="store_true", help="check GitHub for a newer version")
     p.add_argument("--update", action="store_true", help="download and install the latest version")
     p.add_argument("--logout", choices=list(accounts.MODES), metavar="personal|office",
@@ -3929,6 +4369,8 @@ def main(argv=None) -> int:
         return cli_logout(a.logout)
     if a.model:
         return cli_model(a.model)
+    if a.claude_live:
+        return cli_claude_live(a.claude_live)
     if a.mode or a.save_account:
         return cli_mode(a.mode, a.save_account)
     if a.diagnose:

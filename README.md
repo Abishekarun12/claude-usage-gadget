@@ -20,6 +20,8 @@ Developed by **[Abishek Arunachalam](https://abishek-portfolio.vercel.app)** · 
 - **Alerts** at 50 / 75 / 90 / 100 % (your choice), and when a limit resets.
 - **Top-bar button**: click to show or hide the meter; right-click for every option.
 - **Personal ⇄ Office**: one toggle switches Claude Code (terminal and VS Code), the wallpaper, the accent colour and the badge between your own and your company account.
+- **Answer Claude from a popup** *(new in 2.1)*: approve, always allow or reject what Claude Code wants to do, answer its questions, or open the project in VS Code to review first.
+- **Status light** *(new in 2.1)*: see at a glance whether Claude is working, needs you, has finished or is stuck.
 - **Stays logged in**: renews Claude Code's short-lived login for you.
 - **Light and dark mode**, following Ubuntu's style.
 - **Updates itself** from GitHub Releases.
@@ -198,6 +200,36 @@ When you first save your Personal login, your current wallpaper and accent are r
 
 **How it works:** Claude Code keeps its login in `~/.claude/.credentials.json` (the `claudeAiOauth` key) and `~/.claude.json` (the `oauthAccount` key). Switching swaps only those two keys, so your projects, settings and MCP servers stay as they are. Before switching away from an account, its latest tokens are saved first, because Claude Code refreshes them. If you're logged in to an account that hasn't been saved, it's backed up before the switch. Saved logins are kept in `~/.local/share/claude-usage-gadget/accounts/`, readable only by you. Each mode can also have its own claude.ai cookie: *Set claude.ai cookie…* saves it for the active mode.
 
+## Answer Claude from a popup (new in 2.1)
+
+<p align="center"><img src="docs/images/approval-popup.png" width="560" alt="Approval popup"></p>
+
+When Claude Code needs your OK (in the terminal, in VS Code or in the desktop app), a popup shows what it wants to do: the command, or the file change as **Before / After**.
+
+| Button | What it does |
+|---|---|
+| **Approve** | lets Claude do it this once |
+| **Always allow** | approves, and tells Claude Code not to ask again for the rule shown (only when Claude Code offers one) |
+| **Reject** | says no; type a note first to tell Claude why or what to do instead |
+| **Open in VS Code** | opens the project (and the file to be changed) so you can review it first |
+| **Answer in Claude Code** | closes the popup and leaves the question to the terminal / VS Code |
+
+When Claude asks you a **question** with choices, you get the same kind of popup: pick an answer (or several, or type your own) and press **Send**.
+
+<p align="center"><img src="docs/images/question-popup.png" width="460" alt="Question popup"></p>
+
+**Status light.** The top-bar / tray icon gets a coloured dot and the meter shows a chip with what Claude is doing:
+
+<p align="center"><img src="docs/images/claude-status.png" width="720" alt="Working, needs you, finished, stuck"></p>
+
+- 🔵 **Working**, 🟠 **Needs you** (a popup or a prompt is waiting), 🟢 **Finished**, 🔴 **Stuck**: stopped by an error (rate limit, login, server), no progress for 5 minutes, or waiting for you for 5 minutes.
+- Several sessions at once? The most urgent one is shown. Click the chip (or *Claude:* in the menu) to see every session; click one to open it in VS Code.
+- A notification tells you when a longer task finishes or Claude gets stuck.
+
+**Turning it on.** After updating, the gadget asks once. It adds hooks to Claude Code's `~/.claude/settings.json` (your own settings and hooks stay as they are) and starts with your next Claude Code session. If you don't answer a popup within a minute, Claude Code asks you as usual, so you never block Claude by being away. Turn it off from the menu (*Claude: … → Popups for Claude's questions and approvals*) or with `claude-usage-gadget --claude-live off`. Settings (`claude_live` in the settings file): `timeout` (seconds a popup waits, default 60), `stuck_minutes` (default 5), `popups` (false = status only), `notify_finished`.
+
+The popups only talk to Claude Code on this computer (a local connection with a secret key). Before deleting the portable Windows exe or the Mac app by hand, turn this off first so Claude Code doesn't keep looking for it; the Windows and Linux uninstallers do that for you.
+
 ## Light and dark mode
 
 The default is **System**: the meter, desktop gadget and panel follow Ubuntu's *Settings → Appearance → Style* (Light/Dark), and switch the moment you change it. To force a theme:
@@ -248,6 +280,7 @@ claude-usage-gadget --json         # raw JSON (handy for scripts / status bars)
 claude-usage-gadget --set-cookie   # save a claude.ai cookie
 claude-usage-gadget --test-notify  # check that notifications work
 claude-usage-gadget --model opus   # Claude Code model for the active mode (--model alone: show)
+claude-usage-gadget --claude-live on|off|status   # Claude Code popups and status light
 claude-usage-gadget --check-update # check GitHub for a new version
 claude-usage-gadget --update       # install the latest version
 ```

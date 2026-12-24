@@ -96,6 +96,17 @@ def apply(value: str | None) -> bool:
         if data.get("model") == value:
             return False
         data["model"] = value
+    write_settings(data)
+    return True
+
+
+def read_settings() -> dict:
+    """Claude Code's user settings (raises ModelError if the file can't be used)."""
+    return _read()
+
+
+def write_settings(data: dict) -> None:
+    """Save Claude Code's user settings atomically, keeping the file's permissions."""
     p = settings_file()
     p.parent.mkdir(parents=True, exist_ok=True)
     mode = (p.stat().st_mode & 0o777) if p.exists() else 0o644
@@ -112,7 +123,6 @@ def apply(value: str | None) -> bool:
         except OSError:
             pass
         raise ModelError(f"Couldn't save {p}: {e}") from e
-    return True
 
 
 def env_override() -> str:

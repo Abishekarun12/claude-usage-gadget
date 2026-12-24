@@ -39,7 +39,7 @@ $common = @(
   "--noconfirm", "--clean", "--windowed",
   "--icon", "packaging\windows\app.ico",
   "--version-file", "build\version_info.txt",
-  "--hidden-import", "look_win", "--hidden-import", "paths",
+  "--hidden-import", "look_win", "--hidden-import", "paths", "--hidden-import", "hookclient", "--hidden-import", "hooks_setup",
   "--exclude-module", "gi", "--exclude-module", "look",
   "--exclude-module", "tkinter",
   "windows_app.py"

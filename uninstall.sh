@@ -2,6 +2,10 @@
 # Removes Claude Usage Gadget. Add --purge to also delete your settings (incl. saved cookie).
 set -eu
 APP_ID="claude-usage-gadget"
+# take the gadget's hooks out of Claude Code's settings (~/.claude/settings.json) first
+if [ -f "$HOME/.local/share/$APP_ID/claude_usage_gadget.py" ]; then
+  python3 "$HOME/.local/share/$APP_ID/claude_usage_gadget.py" --claude-live off >/dev/null 2>&1 || true
+fi
 pkill -f "$HOME/.local/share/$APP_ID/claude_usage_gadget.py" 2>/dev/null || true
 pkill -f "$HOME/.local/bin/$APP_ID" 2>/dev/null || true
 rm -f  "$HOME/.local/bin/$APP_ID" \

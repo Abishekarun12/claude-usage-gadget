@@ -18,11 +18,23 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+if __name__ == "__main__" and sys.argv[1:2] == ["--hook"]:
+    # run by Claude Code for every hook event: answer fast, without loading Qt
+    try:
+        import hookclient
+        sys.exit(hookclient.main(sys.argv[2:]))
+    except SystemExit:
+        raise
+    except Exception:  # noqa: BLE001  a hook must never break Claude Code
+        sys.exit(0)
+
 import cairo  # noqa: E402
 from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 from PySide6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
 
 import accounts  # noqa: E402
+import bridge as live_bridge  # noqa: E402
+import live  # noqa: E402
 import models  # noqa: E402
 import claude_usage_gadget as core  # noqa: E402
 import desktop_gadget as art  # noqa: E402
@@ -56,7 +68,7 @@ def line_icon(name: str, color: str | None = None) -> QtGui.QIcon:
     return QtGui.QIcon(QtGui.QPixmap.fromImage(surface_to_image(surf)))
 
 
-def ring_icon(pct: float | None, color: str) -> QtGui.QIcon:
+def ring_icon(pct: float | None, color: str, dot: str | None = None) -> QtGui.QIcon:
     import math
     size = 64
     surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
@@ -74,6 +86,14 @@ def ring_icon(pct: float | None, color: str) -> QtGui.QIcon:
         cr.stroke()
     cr.arc(12, 12, 3.2, 0, 2 * math.pi)
     cr.fill()
+    if dot and dot in live_bridge.COLORS and dot != "idle":      # Claude Code status dot
+        cr.arc(18.6, 18.6, 5.0, 0, 2 * math.pi)
+        cr.set_source_rgb(1, 1, 1)
+        cr.fill()
+        r, g, b = art.hex_rgb(live_bridge.COLORS[dot])
+        cr.set_source_rgb(r, g, b)
+        cr.arc(18.6, 18.6, 3.8, 0, 2 * math.pi)
+        cr.fill()
     return QtGui.QIcon(QtGui.QPixmap.fromImage(surface_to_image(surf)))
 
 
@@ -241,6 +261,9 @@ class MeterWindow(QtWidgets.QWidget):
         if e.button() == QtCore.Qt.LeftButton:
             if self.art.toggle_hit(pos.x() * dpr, pos.y() * dpr):
                 self.app.toggle_mode()
+                return
+            if self.art.live_hit(pos.x() * dpr, pos.y() * dpr):      # Claude status chip
+                self.app.live_menu().exec(e.globalPosition().toPoint())
                 return
             if not self.wcfg().get("locked", False):
                 handle = self.windowHandle()
@@ -581,6 +604,217 @@ class AccountsDialog(QtWidgets.QDialog):
                                               "type /login.")
 
 
+# ------------------------------------------------------------------ Claude live popups
+
+def _code_box(text: str, tint: str | None = None, height: int = 220) -> QtWidgets.QPlainTextEdit:
+    box = QtWidgets.QPlainTextEdit(text)
+    box.setReadOnly(True)
+    box.setLineWrapMode(QtWidgets.QPlainTextEdit.WidgetWidth)
+    f = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont)
+    box.setFont(f)
+    lines = max(1, min(text.count("\n") + 1, 14))
+    box.setFixedHeight(min(height, 14 + lines * QtGui.QFontMetrics(f).lineSpacing() + 10))
+    if tint:
+        box.setStyleSheet(f"QPlainTextEdit {{ background: {tint}; }}")
+    return box
+
+
+class LivePopup(QtWidgets.QWidget):
+    """Base for the approval and question popups: header, countdown, VS Code button."""
+
+    def __init__(self, app: "TrayApp", p, view: dict):
+        super().__init__(None, QtCore.Qt.Window | QtCore.Qt.WindowStaysOnTopHint)
+        self.app, self.p, self.v = app, p, view
+        self.done = False
+        self.setWindowTitle(view["title"])
+        self.setWindowIcon(ring_icon(None, live_bridge.COLORS["waiting"]))
+        self.setMinimumWidth(600)
+        self.lay = QtWidgets.QVBoxLayout(self)
+        mode = f" · {core.mode_icon(core.CURRENT_MODE)} {core.mode_name(core.CURRENT_MODE)}" \
+            if core.CURRENT_MODE else ""
+        head = QtWidgets.QLabel(f"<big><b>{_h(view['title'])}</b></big><br>"
+                                f"<span style='color:gray'>📁 {_h(view['project'])}{_h(mode)} · "
+                                f"<tt>{_h(view['cwd'])}</tt></span>")
+        head.setWordWrap(True)
+        self.lay.addWidget(head)
+        self.body = QtWidgets.QVBoxLayout()
+        self.lay.addLayout(self.body)
+        self.count = QtWidgets.QLabel()
+        self.count.setStyleSheet("color: gray;")
+        self.lay.addWidget(self.count)
+        self.buttons = QtWidgets.QHBoxLayout()
+        self.lay.addLayout(self.buttons)
+        vs = QtWidgets.QPushButton("Open in VS Code")
+        vs.setToolTip("Review the project (and the file Claude wants to change) in VS Code")
+        vs.clicked.connect(self.open_vscode)
+        self.buttons.addWidget(vs)
+        later = QtWidgets.QPushButton("Answer in Claude Code")
+        later.setToolTip("Close this and answer in the terminal / VS Code instead")
+        later.clicked.connect(lambda: self.finish(None))
+        self.buttons.addWidget(later)
+        self.buttons.addStretch(1)
+        self.timer = QtCore.QTimer(self, interval=1000)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start()
+        self.tick()
+
+    def open_vscode(self):
+        if not live.open_in_vscode(self.v["cwd"], self.v.get("file", "")):
+            self.app.notify_now("VS Code not found", "Install VS Code (and its `code` command), "
+                                "or open the folder yourself.")
+
+    def tick(self):
+        if self.done:
+            return
+        left = int(self.p.remaining())
+        self.count.setText(f"If you don't answer in {left // 60}:{left % 60:02d}, Claude Code asks in "
+                           "the terminal / VS Code instead.")
+        if left <= 0:
+            self.timer.stop()
+
+    def closeEvent(self, e):
+        if not self.done:
+            self.finish(None)
+        e.accept()
+
+    def finish(self, answer):
+        if self.done:
+            return
+        self.done = True
+        self.timer.stop()
+        self.app.live.answer(self.p, answer)
+        self.app.live_windows.pop(self.p.id, None)
+        self.close()
+        self.deleteLater()
+
+    def closed_elsewhere(self):
+        if not self.done:
+            self.done = True
+            self.timer.stop()
+            self.app.live_windows.pop(self.p.id, None)
+            self.close()
+            self.deleteLater()
+
+    def show_up(self):
+        self.adjustSize()
+        scr = QtGui.QGuiApplication.primaryScreen().availableGeometry()
+        self.move(scr.center() - self.rect().center())
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        QtWidgets.QApplication.alert(self)
+
+
+class ApprovalWindow(LivePopup):
+    def __init__(self, app, p):
+        v = live.request_view(p)
+        super().__init__(app, p, v)
+        if v["summary"]:
+            lab = QtWidgets.QLabel(f"<b>{_h(v['tool'])}</b> · {_h(v['summary'])}")
+            lab.setWordWrap(True)
+            self.body.addWidget(lab)
+        if v["old"] or v["new"]:
+            grid = QtWidgets.QGridLayout()
+            for col, (name, txt, tint) in enumerate((("Before", v["old"], "#fde7e7"),
+                                                     ("After", v["new"], "#e3f6ec"))):
+                lab = QtWidgets.QLabel(name)
+                lab.setStyleSheet("color: gray;")
+                grid.addWidget(lab, 0, col)
+                grid.addWidget(_code_box(txt, tint, 260), 1, col)
+            self.body.addLayout(grid)
+        elif v["code"]:
+            self.body.addWidget(_code_box(v["code"]))
+        self.choice = None
+        if v["suggestions"]:
+            if len(v["suggestions"]) == 1:
+                lab = QtWidgets.QLabel(f"<small><b>Always allow</b> = {_h(v['suggestions'][0][0])}, so "
+                                       "Claude Code won't ask about this again.</small>")
+                lab.setWordWrap(True)
+                self.body.addWidget(lab)
+            else:
+                row = QtWidgets.QHBoxLayout()
+                row.addWidget(QtWidgets.QLabel("Always allow:"))
+                self.choice = QtWidgets.QComboBox()
+                for txt, _s in v["suggestions"]:
+                    self.choice.addItem(txt)
+                row.addWidget(self.choice, 1)
+                self.body.addLayout(row)
+        self.note = QtWidgets.QLineEdit()
+        self.note.setPlaceholderText("If you reject: tell Claude why or what to do instead (optional)")
+        self.body.addWidget(self.note)
+        reject = QtWidgets.QPushButton("Reject")
+        reject.setStyleSheet("QPushButton{color:white;background:#d4372a;border-radius:4px;padding:5px 14px}")
+        reject.clicked.connect(lambda: self.finish({"behavior": "deny", "message": self.note.text().strip()}))
+        self.note.returnPressed.connect(reject.click)
+        self.buttons.addWidget(reject)
+        if v["suggestions"]:
+            always = QtWidgets.QPushButton("Always allow")
+            always.setToolTip(v["suggestions"][0][0])
+            always.clicked.connect(lambda: self.finish({"behavior": "allow", "updatedPermissions": [
+                v["suggestions"][self.choice.currentIndex() if self.choice else 0][1]]}))
+            self.buttons.addWidget(always)
+        approve = QtWidgets.QPushButton("Approve")
+        approve.setStyleSheet("QPushButton{color:white;background:#3584e4;border-radius:4px;padding:5px 14px}")
+        approve.clicked.connect(lambda: self.finish({"behavior": "allow"}))
+        self.buttons.addWidget(approve)
+
+
+class QuestionWindow(LivePopup):
+    def __init__(self, app, p):
+        v = live.request_view(p)
+        super().__init__(app, p, v)
+        self.qs = v["questions"]
+        self.groups: list = []
+        self.others: list = []
+        for q in self.qs:
+            hdr = f"<span style='color:gray'>{_h(q.get('header', ''))}</span><br>" if q.get("header") else ""
+            lab = QtWidgets.QLabel(f"{hdr}<b>{_h(q.get('question', ''))}</b>"
+                                   + ("  <small>(pick any)</small>" if q.get("multiSelect") else ""))
+            lab.setWordWrap(True)
+            self.body.addWidget(lab)
+            group = QtWidgets.QButtonGroup(self)
+            group.setExclusive(not q.get("multiSelect"))
+            for opt in q.get("options") or []:
+                b = (QtWidgets.QCheckBox if q.get("multiSelect") else QtWidgets.QRadioButton)(str(opt.get("label", "")))
+                group.addButton(b)
+                b.toggled.connect(self.update_send)
+                self.body.addWidget(b)
+                if opt.get("description"):
+                    d = QtWidgets.QLabel(f"<small style='color:gray'>{_h(opt['description'])}</small>")
+                    d.setContentsMargins(24, 0, 0, 0)
+                    d.setWordWrap(True)
+                    self.body.addWidget(d)
+            other = QtWidgets.QLineEdit()
+            other.setPlaceholderText("Other answer (optional)")
+            other.textChanged.connect(self.update_send)
+            self.body.addWidget(other)
+            self.body.addSpacing(8)
+            self.groups.append(group)
+            self.others.append(other)
+        self.send = QtWidgets.QPushButton("Send answer" if len(self.qs) == 1 else "Send answers")
+        self.send.setStyleSheet("QPushButton{color:white;background:#3584e4;border-radius:4px;padding:5px 14px}"
+                                "QPushButton:disabled{background:#9ab8e0}")
+        self.send.clicked.connect(self.on_send)
+        self.buttons.addWidget(self.send)
+        self.update_send()
+
+    def picked(self) -> dict:
+        return {i: [b.text() for b in g.buttons() if b.isChecked()] for i, g in enumerate(self.groups)}
+
+    def update_send(self, *_):
+        pk = self.picked()
+        self.send.setEnabled(all(pk[i] or self.others[i].text().strip() for i in range(len(self.qs))))
+
+    def on_send(self):
+        self.finish({"answers": live.answers_from(self.qs, self.picked(),
+                                                  {i: e.text() for i, e in enumerate(self.others)})})
+
+
+def _h(text) -> str:
+    import html
+    return html.escape(str(text or ""))
+
+
 class ContinueDialog(QtWidgets.QDialog):
     def __init__(self, app):
         super().__init__()
@@ -717,6 +951,7 @@ class TrayApp(QtCore.QObject):
         upd.timeout.connect(lambda: self.check_updates(False))
         upd.start()
         updater.cleanup_portable_leftover()
+        self.start_live()
         self.refresh()
 
     # ---- notifications ------------------------------------------------
@@ -781,10 +1016,12 @@ class TrayApp(QtCore.QObject):
     def update_ui(self):
         key, pct = core.panel_value(self.mon.limits, self.mon.cfg)
         if pct is None:
-            self.tray.setIcon(ring_icon(None, LEVEL["grey"]))
+            self.tray.setIcon(ring_icon(None, LEVEL["grey"], core.LIVE_DOT))
         else:
-            self.tray.setIcon(ring_icon(pct, LEVEL[core.level_for(pct)]))
+            self.tray.setIcon(ring_icon(pct, LEVEL[core.level_for(pct)], core.LIVE_DOT))
         lines = [f"{core.mode_badge()}Claude usage"] + self.mon.summary_lines()
+        if core.LIVE_INFO and core.LIVE_INFO.get("state") != "idle":
+            lines.insert(1, "Claude: " + core.LIVE_INFO["text"])
         if self.mon.error:
             lines.append(f"⚠ {self.mon.error}")
         tip = "\n".join(lines)
@@ -865,6 +1102,7 @@ class TrayApp(QtCore.QObject):
         mdl.addSeparator()
         act("Model per account / other name…", self.show_accounts, parent=mdl)
         act("Continue a Claude Code chat…", self.show_continue, "chat")
+        m.addMenu(self.live_menu(m))
         m.addSeparator()
         th = m.addMenu(line_icon("theme"), "Theme")
         for mode, label in (("system", "System (follow Windows)"), ("light", "Light"), ("dark", "Dark")):
@@ -1173,7 +1411,124 @@ class TrayApp(QtCore.QObject):
         if box.clickedButton() is upd:
             self.check_updates(True)
 
+    # ---- Claude live: status + popups -------------------------------------
+    def start_live(self):
+        self.live_windows = {}
+        self.live_shown = None
+        self.live = live.Live(self.mon.cfg, self.bridge.call.emit, self.show_request, self.close_request,
+                              self.on_live_changed,
+                              lambda t, b, u, a: self.bridge.notify.emit(t, b, u, a))
+        try:
+            self.live.start()
+        except OSError as e:
+            core.log(f"Claude live: bridge not started: {e}")
+        err = live.sync_hooks(self.mon.cfg)
+        if err:
+            core.log(f"Claude live: hooks not updated: {err}")
+        t = QtCore.QTimer(self, interval=15000)
+        t.timeout.connect(self.live.tick)
+        t.start()
+        self._live_timer = t
+        if live.settings(self.mon.cfg)["enabled"] is None:
+            QtCore.QTimer.singleShot(8000, self.offer_live)
+        self.on_live_changed()
+
+    def show_request(self, p):
+        win = (QuestionWindow if p.kind == "question" else ApprovalWindow)(self, p)
+        self.live_windows[p.id] = win
+        win.show_up()
+
+    def close_request(self, p):
+        win = self.live_windows.pop(p.id, None)
+        if win:
+            win.closed_elsewhere()
+
+    def on_live_changed(self):
+        on = bool(live.settings(self.mon.cfg)["enabled"])
+        state, text, n = self.live.tracker.overall()
+        core.LIVE_DOT = state if on and state != "idle" else None
+        core.LIVE_INFO = {"state": state, "text": text if n else "Claude Code: no activity"} if on else None
+        shown = (core.LIVE_DOT, core.LIVE_INFO and core.LIVE_INFO["text"])
+        if shown != self.live_shown:
+            self.live_shown = shown
+            self.update_ui()
+
+    def live_label(self) -> str:
+        if not live.settings(self.mon.cfg)["enabled"]:
+            return "Claude Code status && popups: off"
+        state, text, n = self.live.tracker.overall()
+        dot = {"working": "🔵", "waiting": "🟠", "stuck": "🔴", "finished": "🟢"}.get(state, "⚪")
+        return (f"{dot} Claude: {text}" if n else "⚪ Claude Code: no activity").replace("&", "&&")
+
+    def live_menu(self, parent=None) -> QtWidgets.QMenu:
+        menu = QtWidgets.QMenu(self.live_label(), parent)
+        on = bool(live.settings(self.mon.cfg)["enabled"])
+        if on:
+            snap = self.live.tracker.snapshot()
+            if not snap:
+                a = menu.addAction("No Claude Code sessions right now")
+                a.setEnabled(False)
+            dots = {"working": "🔵", "waiting": "🟠", "stuck": "🔴", "finished": "🟢", "idle": "⚪"}
+            for s in snap[:12]:
+                a = menu.addAction(f"{dots[s['state']]} {live_bridge.LABELS[s['state']]} · {s['project']} — "
+                                   f"{s['detail']}"[:110].replace("&", "&&"))
+                a.setToolTip(s["cwd"])
+                a.triggered.connect(lambda *_, c=s["cwd"]: live.open_in_vscode(c))
+            for w in list(self.live_windows.values()):
+                a = menu.addAction(f"▶ Show: {w.v['title']} ({w.v['project']})"[:100])
+                a.triggered.connect(lambda *_, w=w: (w.show(), w.raise_(), w.activateWindow()))
+            menu.addSeparator()
+        tog = menu.addAction("Popups for Claude's questions and approvals, status light")
+        tog.setCheckable(True)
+        tog.setChecked(on)
+        tog.triggered.connect(lambda checked: self.set_live(checked))
+        return menu
+
+    def set_live(self, on: bool):
+        cfg = core.load_config()
+        cl = cfg.setdefault("claude_live", {})
+        cl["enabled"] = bool(on)
+        core.save_config(cfg)
+        self.mon.cfg["claude_live"] = dict(cl)
+        self.live.reconfigure(self.mon.cfg)
+        err = live.sync_hooks(self.mon.cfg)
+        if err:
+            self.notify_now("Couldn't change Claude Code's settings", err)
+        elif on:
+            self.notify_now("Claude Code popups are on",
+                            "Questions and approvals from Claude Code now pop up here, and the icon and "
+                            "meter show working / needs you / finished / stuck. It starts with your next "
+                            "Claude Code session (restart open ones).")
+        else:
+            self.notify_now("Claude Code popups are off", "Claude Code asks in the terminal / VS Code again.")
+        self.live_shown = None
+        self.on_live_changed()
+
+    def offer_live(self):
+        box = QtWidgets.QMessageBox()
+        box.setWindowFlag(QtCore.Qt.WindowStaysOnTopHint)
+        box.setWindowTitle(APP_TITLE)
+        box.setIconPixmap(ring_icon(60, LEVEL["green"], "waiting").pixmap(64, 64))
+        box.setTextFormat(QtCore.Qt.RichText)
+        box.setText(f"<b>New in {APP_TITLE} {core.VERSION}: answer Claude from a popup</b>")
+        box.setInformativeText(
+            "When Claude Code (terminal or VS Code) needs your OK or asks a question, a popup shows what "
+            "it wants to do with <b>Approve</b>, <b>Always allow</b>, <b>Reject</b> and <b>Open in VS "
+            "Code</b>. The icon and the meter show whether Claude is <b>working</b>, <b>needs you</b>, "
+            "has <b>finished</b> or is <b>stuck</b>.<br><br>This adds hooks to Claude Code's settings "
+            "(<tt>~/.claude/settings.json</tt>); your own settings are kept. If you don't answer a popup "
+            "within a minute, Claude Code asks you as usual. You can turn it off from the menu.")
+        on = box.addButton("Turn on", QtWidgets.QMessageBox.AcceptRole)
+        box.addButton("Not now", QtWidgets.QMessageBox.RejectRole)
+        box.setDefaultButton(on)
+        box.exec()
+        self.set_live(box.clickedButton() is on)
+
     def quit(self):
+        try:
+            self.live.stop()
+        except Exception:  # noqa: BLE001
+            pass
         self.tray.hide()
         self.qapp.quit()
 

@@ -62,6 +62,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\{#AppExe}"; Description: "Start {#AppName} now"; Flags: nowait postinstall
 
 [UninstallRun]
+; take the gadget's hooks out of Claude Code's settings first
+Filename: "{app}\{#AppExe}"; Parameters: "--claude-live off"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveHooks"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#AppExe}"; Flags: runhidden; RunOnceId: "StopApp"
 
 [UninstallDelete]
